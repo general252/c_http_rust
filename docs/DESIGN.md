@@ -1,25 +1,12 @@
-# chttp 设计文档
+# chttp 接口与实现规范
 
 供 C 语言调用的 Rust HTTP 请求代理库
-
-| 项 | 内容 |
-|---|---|
-| 版本 | 1.6 |
-| 日期 | 2026-12-07 |
-| 状态 | 设计评审中（未实现） |
-| 变更 | v1.6 `chttp_config_t` 移除，`chttp_init` 改为 JSON 字符串入参（`config_json`）；§8.3 定义配置 JSON schema（字段名沿用旧成员名、`listen_addr` 必填、其余可选带默认值、`route_patterns` 支持数组或换行字符串）；§18 补充迁移指南。`CHTTP_ABI_VERSION` 与其余函数签名不变 |
-| | v1.5 `get_meta` 输出拆分为 `raw`（线上原始形态：请求行、原始头行、原始方法/目标/版本）与 `parsed`（规范化结果：scheme / authority / path / query / path_params / headers 等）两层，便于调试对账；§8.1 重写 schema，§17 补充迁移指南；`CHTTP_ABI_VERSION` 与函数签名不变 |
-| | v1.4 `chttp_send_reply` 移除 `chttp_reply_t`，改为单一 JSON 字符串入参；§8.2 定义完整回复 JSON schema（status / headers / body 文本或 base64 对象、必填与可选、默认值、长度上限）；§16 新增迁移指南。因未发布，`CHTTP_ABI_VERSION` 维持 1 |
-| | v1.3 补全元信息：`get_meta` 输出覆盖除 body 外的全部 HTTP 请求内容（新增 `scheme` / `authority` / `path` / `query_string` / `query` / `matched_route` / `path_params`）；`config` 追加 `route_patterns`（换行分隔的路径模式，库内编译并提取路径参数，不做路由策略；未命中照常交付） |
-| | v1.2 落实评审改进：`get_request` 拆分为 `get_meta` / `get_body`（body 原始字节直写，取消 JSON 重编码与 base64 膨胀）；新增 `chttp_discard_request`；`NOT_FOUND` 细化原因码（`out_notfound_reason`）；新增 `max_reply_bytes` 与 `send_reply` 连续失败上界（500 `bad_reply`）；明确响应写出阶段超时语义与 `CHTTP_ERR_INTERNAL` / 头条数 / `headers_json` 校验等契约细节。因未实现、无存量使用者，直接修改函数签名，`CHTTP_ABI_VERSION` 维持 1 |
-| | v1.1 修订评审意见：明确等待表注册顺序与租约到期唤醒机制，修正 `struct_size` / `out_json_len` / 坏回复等契约矛盾，补充资源上限、状态码约束与非 UTF-8 头值规则 |
-| | v1.0 将 v0.9 的“库回调 C”模型改为 **C 主动轮询（poll + get）** 模型，删除 `dispatcher_threads` 与 `on_request` 回调 |
 
 ---
 
 ## 1. 范围
 
-本文定义库对 C 暴露的二进制接口（ABI）、调用契约、超时语义、线程安全边界与内存所有权规则，作为实现与联调的唯一依据。
+本文定义库对 C 暴露的二进制接口（ABI）、调用契约、超时语义、线程安全边界、内存所有权规则以及配置与数据格式，作为实现与联调的唯一依据。
 
 设计目标：
 
@@ -30,14 +17,14 @@
 - 请求体以**原始字节**交付 C（`get_body` 直写调用方缓冲区），不引入 JSON 重编码或 base64 膨胀。
 - 元信息（`get_meta`）覆盖除 body 外的全部请求内容：method、scheme、authority、uri、path、query 及其解析结果、**路径参数**、全部 header、HTTP 版本、对端地址；并同时提供**原始层（raw）**与**规范化层（parsed）**以便调试对账。
 
-非目标（v1 明确不做）：
+非目标：
 
 - 请求体流式转发（一律全量缓冲后交付）。
 - WebSocket / SSE / 双向流。
-- TLS 与 HTTP/2（v1 仅明文 HTTP/1.1，接口预留升级空间）。
+- TLS 与 HTTP/2（仅明文 HTTP/1.1，接口预留升级空间）。
 - 库内做路由**策略**（分发、404 决策、鉴权、限流）；仅按 `route_patterns` 做纯模式匹配与路径参数提取，未命中模式照常交付（只提供容量与大小上限）。
 
-部署边界：v1 仅明文 HTTP/1.1。跨主机部署时应绑定回环或内网地址，TLS 由上游网关终结；绑定 `0.0.0.0` 意味着所有可达主机都能提交请求。
+部署边界：仅明文 HTTP/1.1。跨主机部署时应绑定回环或内网地址，TLS 由上游网关终结；绑定 `0.0.0.0` 意味着所有可达主机都能提交请求。
 
 ---
 
@@ -102,7 +89,7 @@ extern "C" {
 #endif
 
 /* ================= 版本与常量 ================= */
-#define CHTTP_ABI_VERSION   1u   /* 保留供辅助导出/联调使用；v1.6 起配置不再传入该字段 */
+#define CHTTP_ABI_VERSION   1u   /* ABI 版本标识 */
 #define CHTTP_ID_MAX_LEN    64      /* 库保证 request_id 长度 < 64，缓冲区需 >= 65 字节 */
 
 /* ================= 返回码 ================= */
@@ -136,12 +123,10 @@ typedef int32_t chttp_status_t;
 typedef struct chttp_handle chttp_handle_t;   /* 不透明句柄，由库分配 */
 
 /* ================= 配置 ================= */
-/* v1.6 起 init 直接接受 JSON 字符串（schema 见 §8.3）：
-   listen_addr 必填，其余可选；不再有 chttp_config_t / CHTTP_CONFIG_MIN_SIZE。 */
+/* 配置通过 JSON 字符串传递（schema 见 §8.3） */
 
 /* ================= 回复 ================= */
-/* v1.4 起 send_reply 直接接受 JSON 字符串（schema 见 §8.2）：
-   status / headers / body 均在 JSON 内表达，不再有 chttp_reply_t 结构体。 */
+/* 回复通过 JSON 字符串传递（schema 见 §8.2） */
 
 /* ================= 生命周期 ================= */
 /* 配置 JSON（§8.3）：NUL 结尾 UTF-8 字符串，库在 init 期间解析并复制全部配置值 */
@@ -193,15 +178,12 @@ int32_t chttp_send_reply(chttp_handle_t *handle,
 
 ### 3.2 ABI 约定
 
-- v1.6 起所有入参/出参均为 JSON 字符串（或定宽标量）+ 不透明句柄，配置与回复结构体均已移除；`CHTTP_ABI_VERSION` 保留但不再由调用方传入。
-- JSON 兼容性规则（适用于配置与回复）：**字段缺失取默认值、未知字段忽略**（向前/向后兼容），不改变字段语义的增补不提升 `abi_version`；只有破坏性 schema 变更才提升 `abi_version` 并在迁移章节（§16 / §17 / §18）给出步骤。
+- 所有入参/出参均为 JSON 字符串（或定宽标量）与不透明句柄；不存在配置或回复结构体。`CHTTP_ABI_VERSION` 为 1，不由调用方传入。
+- JSON 兼容性规则（适用于配置与回复）：**字段缺失取默认值、未知字段忽略**；不改变字段语义的增补不提升 `abi_version`，破坏性 schema 变更必须提升 `abi_version`。
 - 数值参数使用定宽整型与 `size_t`（同架构下宽度一致），JSON 内必须为整数；不出现 Rust `bool`、`enum`、`Option` 跨边界传递。
 - 所有字符串为 UTF-8；`request_id`、JSON 输出以 NUL 结尾；body 指针不保证 NUL 结尾，必须用长度。
 - 库从不跨 FFI 抛 panic：每个导出函数的**整个函数体**（含裸指针解引用之后的全部逻辑）都包在 `catch_unwind(AssertUnwindSafe(...))` 中，panic 转为 `CHTTP_ERR_PANIC` 并记日志。Rust 1.81 起 `extern "C"` 一旦有 panic 逃逸即 abort，因此不允许任何代码或 `Drop` 运行在守卫之外。
 - C 侧不得 `free()` 库返回的任何指针；库也不 `free()` C 传入的指针。
-- v1.2 变更说明：因库尚未发布、无存量使用者，本版直接修改了函数签名（`get_request` 拆分为 `get_meta` / `get_body`、新增 `discard` 与 `out_notfound_reason` 参数）。**首次发布后**，任何签名或语义的破坏性变更必须提升 `CHTTP_ABI_VERSION`。
-- v1.4 变更说明：同上，直接移除 `chttp_reply_t`、`send_reply` 改为 JSON 入参；`CHTTP_ABI_VERSION` 维持 1。若已按 v1.3 头文件编译过调用方，必须按 §16 迁移。
-- v1.6 变更说明：同上，移除 `chttp_config_t`、`init` 改为 JSON 入参；`CHTTP_ABI_VERSION` 维持 1。若已按 v1.5 头文件编译过调用方，必须按 §18 迁移。
 
 ---
 
@@ -223,7 +205,7 @@ int32_t chttp_init(const char *config_json, chttp_handle_t **out_handle);
 行为：
 
 - 同步阻塞，返回即表示已完成 `bind + listen` 并 spawn 完 runtime 与接受任务。
-- `route_patterns` 推荐用 JSON 数组；也接受换行分隔的字符串（兼容 v1.5 写法）。逐项 trim、跳过空项；模式总字节 ≤ 1 MiB 且条数 ≤ 4096，超限或语法非法（未闭合的 `{`、空参数名、重复参数名等）返回 `INVALID_ARG` 且不创建实例；库在 init 期间编译为内存路由表。
+- `route_patterns` 使用 JSON 数组，也接受换行分隔的字符串。逐项 trim、跳过空项；模式总字节 ≤ 1 MiB 且条数 ≤ 4096，超限或语法非法（未闭合的 `{`、空参数名、重复参数名等）返回 `INVALID_ARG` 且不创建实例；库在 init 期间编译为内存路由表。
 - 支持同进程多实例，各自独立 runtime、端口与队列；进程级日志只初始化一次，**`log_filter` 以首个成功实例为准**，后续实例的取值被忽略（并记一条 warn 日志）。
 - 失败不留残余资源：JSON 校验失败、bind 失败或 runtime 创建失败均不产生可返回的句柄。
 
@@ -345,7 +327,7 @@ int32_t chttp_send_reply(chttp_handle_t *handle, const char *request_id,
                          int32_t        *out_notfound_reason);
 ```
 
-语义：按 id 找到等待项，`remove` 后解析 `reply_json`（格式见 §8.2），通过 `oneshot` 把回复交给 handler，由 handler 写出 HTTP 响应。不再接受任何 C 结构体参数。
+语义：按 id 找到等待项，`remove` 后解析 `reply_json`（格式见 §8.2），通过 `oneshot` 把回复交给 handler，由 handler 写出 HTTP 响应。回复的唯一数据入参为 JSON 字符串。
 
 | 参数 | 约定 |
 |---|---|
@@ -499,11 +481,11 @@ C 线程                     库                                    HTTP handler
 | | 同一 id 连续第 3 次 `INVALID_ARG` | 第 3 次仍返回 `INVALID_ARG`，随后等待项被消费、客户端收 500 `bad_reply` | 是 |
 | | id 不存在 / 已回复 / 超时 / 断开 | `NOT_FOUND` + 原因 | 否 |
 
-`request_id` 规范化在入队前完成一次：上游 `X-Request-Id` 若匹配 `[A-Za-z0-9._-]{1,63}` 则复用（重复时追加随机后缀；追加前若原 id 过长则先截断原始部分，保证总长仍 ≤ 63），否则生成 UUIDv4；因此库保证 id 长度恒 ≤ 63。注意这条去重规则需要一个跨请求的在途 id 集合（全局竞争点），是否保留见 §15 #12。
+`request_id` 规范化在入队前完成一次：上游 `X-Request-Id` 若匹配 `[A-Za-z0-9._-]{1,63}` 则复用（重复时追加随机后缀；追加前若原 id 过长则先截断原始部分，保证总长仍 ≤ 63），否则生成 UUIDv4；因此库保证 id 长度恒 ≤ 63。去重依赖一个跨请求的在途 id 集合。
 
 补充约定：
 
-- 头字段条数 v1 不单独设限，由 `max_header_bytes` 总字节上限约束（HTTP 解析器自身的条数上限兜底）。
+- 头字段条数不单独设限，由 `max_header_bytes` 总字节上限约束（HTTP 解析器自身的条数上限兜底）。
 - `CHTTP_ERR_INTERNAL` 表示无法归类的库内部错误（元信息序列化失败、内部结构不一致等），**任何导出接口都可能返回**，调用方应记日志并按致命错误处理。
 
 ---
@@ -566,14 +548,14 @@ C 线程                     库                                    HTTP handler
 | `method` | string | 方法 token 原样（线上字节，UTF-8 有损替换） |
 | `request_target` | string | 线上 request-target 原样（可为 origin-form / absolute-form / asterisk-form） |
 | `http_version` | string | 版本 token 原样（如 `HTTP/1.1`） |
-| `header_lines` | `array<string>` | 原始头行数组，每行 `"Name: Value"`，**保留名称大小写、出现顺序、重复项与值中的空白**，不含 CRLF；非 UTF-8 字节按 `U+FFFD` 替换（逐字节保真方案见 §15 #22） |
+| `header_lines` | `array<string>` | 原始头行数组，每行 `"Name: Value"`，**保留名称大小写、出现顺序、重复项与值中的空白**，不含 CRLF；非 UTF-8 字节按 `U+FFFD` 替换 |
 
 `parsed` 层字段：
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `method` | string | 方法名规范化（大写，如 `GET` / `POST`） |
-| `scheme` | string | v1 固定 `"http"`（TLS 为非目标；字段保留以兼容未来版本） |
+| `scheme` | string | 固定 `"http"`（TLS 不在范围内） |
 | `authority` | string / null | 请求目标为 absolute-form 时取其 authority，否则取 `Host` 头；均缺失时为 `null` |
 | `uri` | string | 规范化 request-target：origin-form / absolute-form 均取 path + `?` + query；asterisk-form 为 `"*"`；不做解码 |
 | `path` | string | 原始**未解码**路径部分；`%2F` 不视为段分隔符（见下方匹配规则） |
@@ -583,7 +565,7 @@ C 线程                     库                                    HTTP handler
 | `path_params` | object | 命中模式的捕获段：`{name}` 捕获单段、`{*rest}` 捕获剩余多段；值做百分号解码；未命中时为 `{}` |
 | `http_version` | string | `"HTTP/1.1"`（hyper 实际解析结果） |
 | `peer_addr` | string | 客户端 `ip:port`；非请求行内容，仅存在于 `parsed` |
-| `headers` | object | 键一律小写（`http::HeaderMap` 规范化）；value **一律为数组**，消除单值/多值歧义；值按 UTF-8 解码，HTTP 允许的 obs-text 等非法字节替换为 `U+FFFD`（不逐字节保留，见 §15 #10）；`Cookie` 不单独解析，原样保留以便 C 自行处理（见 §15 #18） |
+| `headers` | object | 键一律小写（`http::HeaderMap` 规范化）；value **一律为数组**，消除单值/多值歧义；值按 UTF-8 解码，HTTP 允许的 obs-text 等非法字节替换为 `U+FFFD`（不逐字节保留）；`Cookie` 不单独解析，原样保留以便 C 自行处理 |
 | `body_len` | number | 原始 body 字节数（与 `poll` 的 `out_body_len` 相同）；body 已读完才可得，仅存在于 `parsed` |
 
 路径参数匹配规则：
@@ -593,7 +575,7 @@ C 线程                     库                                    HTTP handler
 - 捕获值再做百分号解码（非法 `%` 序列保留原字面量；解码后非 UTF-8 以 `U+FFFD` 替换）。
 - 未命中任何模式**不改变交付行为**：请求照常入队，`matched_route` 为 `null`、`path_params` 为 `{}`，由 C 决定如何处理（库不做路由策略）。
 
-边界说明：v1 不暴露 HTTP/1.1 trailer 字段（随 body 一同到达，且不属于 head 内容，见 §15 #19）；除 body 与 trailer 外，`raw` + `parsed` 覆盖请求的全部内容。`raw.header_lines` 与 `parsed.headers` 的差异（大小写、顺序、重复键合并）是刻意保留的，方便定位“线上实际收到什么”与“业务实际看到什么”之间的偏差。
+边界说明：不暴露 HTTP/1.1 trailer 字段（随 body 一同到达，且不属于 head 内容）；除 body 与 trailer 外，`raw` + `parsed` 覆盖请求的全部内容。`raw.header_lines` 与 `parsed.headers` 的差异（大小写、顺序、重复键合并）是刻意保留的，便于定位“线上实际收到什么”与“业务实际看到什么”之间的偏差。
 
 body 本体**不进入 JSON**：原始字节经 `chttp_get_body` 直写调用方缓冲区（§4.4），不存在 JSON 重序列化（键序丢失、CPU/内存翻倍）与 base64 ×4/3 膨胀。元信息 JSON 现含 `raw` 与 `parsed` 两份，大小约为 head + URI 的 2 倍量级；探长模式返回真实 `need`，调用方不应按 `max_header_bytes` 静态估算。序列化在第一次 `get_meta` 时惰性执行并缓存，避免对无人读取的请求做无谓序列化。
 
@@ -603,7 +585,7 @@ body 本体**不进入 JSON**：原始字节经 `chttp_get_body` 直写调用方
 
 | 字段 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
-| `status` | JSON 整数 | 否 | `200` | `0` 为兼容旧调用的别名，等价于 `200`（v1.4 起不推荐）；否则必须落在 `200..599`。`1xx`、浮点数、字符串一律 `INVALID_ARG` |
+| `status` | JSON 整数 | 否 | `200` | `0` 等价于 `200`；否则必须落在 `200..599`。`1xx`、浮点数、字符串一律 `INVALID_ARG` |
 | `headers` | JSON 对象 | 否 | `{}` | 键为头名（大小写不敏感，库统一小写规范化），value 为 **string 或 string 数组**（数组用于 `set-cookie` 等多值头；空数组表示该头不写出）。含 CR/LF 的名或值判非法；`content-length` / `transfer-encoding` / `connection` 由库接管，传入则忽略并告警；序列化后超过 `max_header_bytes` 判非法 |
 | `body` | string / object / `null` | 否 | `null`（空 body） | 见下方「body 的两种表示」；`status` 为 `204` / `304` 时整个字段被忽略（含内容合法性校验），按空实体写出 |
 
@@ -630,7 +612,7 @@ body 本体**不进入 JSON**：原始字节经 `chttp_get_body` 直写调用方
 {}
 ```
 
-文本/JSON body 与多值头（等价于旧 `status=200` + `headers_json` + 文本 body）：
+文本/JSON body 与多值头：
 
 ```json
 {
@@ -660,11 +642,11 @@ body 本体**不进入 JSON**：原始字节经 `chttp_get_body` 直写调用方
 {"status": 204, "body": "ignored"}
 ```
 
-一致性说明：`headers` 的“string 或 string 数组”表示与 §8.1 请求元信息输出**完全一致**，C 侧可用同一套 JSON 读写辅助函数处理请求与回复；JSON 字符串的借用/复制语义与 `request_id` 入参一致（§9.2），不引入新的释放接口。base64 分支有约 ×4/3 体积与编解码开销；若后续需要大二进制回复的零拷贝通路，按 §9.2 增加成对 buffer 接口，而不是在 ABI 中重新引入结构体。
+一致性说明：`headers` 的“string 或 string 数组”表示与 §8.1 请求元信息输出**完全一致**，C 侧可用同一套 JSON 读写辅助函数处理请求与回复；JSON 字符串的借用/复制语义与 `request_id` 入参一致（§9.2），不引入新的释放接口。二进制 body 使用 base64 表达，体积约为原始字节的 4/3。
 
 ### 8.3 配置 JSON（`chttp_init` 输入）
 
-`config_json` 是 NUL 结尾的 UTF-8 字符串，根节点必须是 JSON 对象；库在 init 期间借用并按调用时长度解析，复制全部配置值后返回，C 可立即释放。字段名沿用 v1.5 `chttp_config_t` 成员名，便于迁移。除 `listen_addr` 外全部可选；数值字段必须是 JSON 整数（不接受浮点、字符串、bool、null），带默认值的字段填 `0` 表示取默认值。未知字段忽略。
+`config_json` 是 NUL 结尾的 UTF-8 字符串，根节点必须是 JSON 对象；库在 init 期间借用并按调用时长度解析，复制全部配置值后返回，C 可立即释放。字段名与配置参数表一致。除 `listen_addr` 外全部可选；数值字段必须是 JSON 整数（不接受浮点、字符串、bool、null），带默认值的字段填 `0` 表示取默认值。未知字段忽略。
 
 | 字段 | 类型 | 必填 | 默认 | 范围与说明 |
 |---|---|---|---|---|
@@ -679,7 +661,7 @@ body 本体**不进入 JSON**：原始字节经 `chttp_get_body` 直写调用方
 | `max_header_bytes` | integer | 否 | `65536`（64 KiB） | `0` = 默认；显式值 > 0，超限回 431，同时作为回复头上限 |
 | `shutdown_timeout_ms` | integer | 否 | `5000` | `0` = 默认；显式值 > 0 |
 | `max_reply_bytes` | integer | 否 | `8388608`（8 MiB） | `0` = 默认；显式值 > 0，回复 body 解码后上限（§8.2） |
-| `route_patterns` | `array<string>` / string | 否 | `[]` | 推荐数组；string 按 `\n` 拆分以兼容 v1.5 换行写法；语法与上限见 §4.1 |
+| `route_patterns` | `array<string>` / string | 否 | `[]` | 推荐数组；string 按 `\n` 拆分；语法与上限见 §4.1 |
 
 示例（完整配置）：
 
@@ -706,7 +688,7 @@ body 本体**不进入 JSON**：原始字节经 `chttp_get_body` 直写调用方
 {"listen_addr": "127.0.0.1:8080"}
 ```
 
-一致性说明：与 §8.2 相同——字段缺失取默认、未知字段忽略、严格 JSON 整数、NUL 结尾 UTF-8、库只借用不接管所有权。`abi_version` / `struct_size` / `reserved0` 不再传入；`CHTTP_ABI_VERSION` 保留供辅助导出与联调（§15 #16）。配置 JSON 与回复 JSON 均不新增释放接口。
+一致性说明：与 §8.2 相同——字段缺失取默认、未知字段忽略、严格 JSON 整数、NUL 结尾 UTF-8、库只借用不接管所有权。配置 JSON 与回复 JSON 均不新增释放接口。
 
 ---
 
@@ -746,7 +728,7 @@ body 本体**不进入 JSON**：原始字节经 `chttp_get_body` 直写调用方
 
 - 整个请求路径（poll / get_meta / get_body / discard / reply）**不需要任何 free 接口**，也不存在“谁释放字符串”的问题。
 - 不存在跨分配器释放（MSVC CRT 差异、静态链接 Rust 分配器都不会踩坑）。
-- `get_body` 的数据面是“直写调用方缓冲区的一次拷贝、零转码”；若将来需要完全零拷贝（免去这一次拷贝），再单独增加 `chttp_bytes_alloc` / `chttp_bytes_free` 成对接口，而不是复用 `malloc`/`free`。
+- `get_body` 的数据面是“直写调用方缓冲区的一次拷贝、零转码”。
 
 ---
 
@@ -831,10 +813,10 @@ src/
 | `max_body_bytes` | 8 MiB | 超限 413 |
 | `max_header_bytes` | 64 KiB | 超限 431；同时作为回复头的大小上限 |
 | `shutdown_timeout_ms` | 5000 | `free` 阻塞上限 |
-| `max_reply_bytes` | 8 MiB | 回复 JSON 中 body 解码/UTF-8 编码后的字节上限，超限 `INVALID_ARG`（计入失败上界）；JSON 文本上限按 `max_reply_bytes * 4/3 + max_header_bytes + 64 KiB` 推导；v1.2 新增，v1.4 起约束对象改为 JSON 内 body |
-| `route_patterns` | `[]`（不提取路径参数） | JSON 数组或换行字符串；库内编译，未命中不影响交付；v1.6 起推荐数组写法 |
+| `max_reply_bytes` | 8 MiB | 回复 JSON 中 body 解码/UTF-8 编码后的字节上限，超限 `INVALID_ARG`（计入失败上界）；JSON 文本上限按 `max_reply_bytes * 4/3 + max_header_bytes + 64 KiB` 推导 |
+| `route_patterns` | `[]`（不提取路径参数） | JSON 数组或换行字符串；库内编译，未命中不影响交付；推荐数组写法 |
 
-**内存最坏估算**：入侧 `max_inflight × max_body_bytes`（`max_inflight` 已覆盖“队列中”与“已交付未回复”两部分）；响应写出期间请求体与回复体并存，保守按 `max_inflight × (max_body_bytes + max_reply_bytes)` 叠加估算。租约项与等待项引用同一份 `Bytes`，不重复计算；v1.2 起 body 原始字节直写、无 body 序列化缓存与 base64 膨胀，元信息缓存含 `raw` 与 `parsed` 两份、约为 head + URI 的 2 倍量级（`max_header_bytes` + 请求行长度）。默认值下 2048 × 16 MiB ≈ 32 GiB，`max_body_bytes` / `max_reply_bytes` 调大时必须同步调小 `max_inflight`。
+**内存最坏估算**：入侧 `max_inflight × max_body_bytes`（`max_inflight` 已覆盖“队列中”与“已交付未回复”两部分）；响应写出期间请求体与回复体并存，保守按 `max_inflight × (max_body_bytes + max_reply_bytes)` 叠加估算。租约项与等待项引用同一份 `Bytes`，不重复计算；body 原始字节直写、无 body 序列化缓存与 base64 膨胀，元信息缓存含 `raw` 与 `parsed` 两份、约为 head + URI 的 2 倍量级（`max_header_bytes` + 请求行长度）。默认值下 2048 × 16 MiB ≈ 32 GiB，`max_body_bytes` / `max_reply_bytes` 调大时必须同步调小 `max_inflight`。
 
 生产参考配置（JSON）：
 
@@ -914,170 +896,3 @@ chttp_free(h);
 | 竞态检测 | Linux 下 TSAN；FFI 包装层跑 Miri（不覆盖真实 listener） |
 | 性能基准 | req/s 与 p99，body 取 8 KiB / 1 MiB 两档，与直连 axum 对比并存档 |
 | 内存 | Linux 下 ASan + LSan；Windows 下 CRT 调试堆 / Application Verifier |
-
----
-
-## 15. 待确认事项
-
-| # | 问题 | 当前默认 |
-|---|---|---|
-| 1 | body 编码是否接受 `json / utf8 / base64` 三态？是否改为只支持 JSON、非 JSON 入口 415？ | 已随 v1.2 取消：body 不再编码进 JSON，原始字节交付，问题消失 |
-| 2 | 是否增加 `chttp_discard_request(handle, id)`（poll 后主动放弃，立即回 503）？ | 已采纳（v1.2，见 §4.5） |
-| 3 | 是否接受两阶段探长模式，还是改为库分配指针 + `chttp_free_buffer`？ | 已定稿：`get_meta` / `get_body` 均沿用探长模式 |
-| 4 | `headers` value 一律数组是否可接受？ | 是 |
-| 5 | `poll` 是否只返回 `request_id` + `body_len`，还是补 `method` / `uri` / 到达时间？ | 只返回前两项（完整头信息经 `get_meta` 获取，见 §8.1） |
-| 6 | 监听方式：库自己 bind TCP（当前设计），还是由 C/上游 yamux 提供连接后交给 hyper 服务？ | 自行 bind；**该决策决定 §2 server 组件形态，建议优先确认** |
-| 7 | `request_id` 来源：复用上游 header 还是总是生成 UUID？ | 有合法 `X-Request-Id` 则复用 |
-| 8 | 是否需要 TLS / HTTP/2？ | v1 不做 |
-| 9 | 目标平台是否只需 Windows MSVC？是否需要 C++ 直接包含？ | 头文件带 `extern "C"`，跨平台 |
-| 10 | 非 UTF-8 头值（obs-text）是否需要逐字节保留？ | 否，UTF-8 有损替换为 `U+FFFD` |
-| 11 | `get` 是否拆成 `chttp_get_meta` + `chttp_get_body`，避免 JSON 重序列化与 base64 膨胀？ | 已采纳（v1.2，见 §4.3 / §4.4） |
-| 12 | 内部 id 是否改为 `uint64_t` 单调 token（JSON 内仍放 UUID），以去掉 `X-Request-Id` 去重表与 65 字节缓冲约束？ | 保持字符串 id |
-| 13 | 是否引入 `max_inflight_bytes`，把容量约束从“请求数”改为“字节预算”？ | 不引入，靠 §12 公式约束 |
-| 14 | 回复头是否改为扁平数组 `[["name","value"], ...]`，省掉每条回复的 JSON 解析？ | 保持 JSON 对象 |
-| 15 | 多实例是否共享同一个 tokio runtime（避免 N × `worker_threads` 线程）？ | 各自独立 |
-| 16 | 是否补充 `chttp_strerror(int32_t)` 与 `chttp_abi_version(void)` 两个辅助导出？ | 建议加，确认后补入头文件 |
-| 17 | 路径模式是否需要正则/类型约束（如 `{id:\d+}`），是否需要 `{*rest}` 通配？ | 仅 `{name}` 与 `{*rest}`，不做正则约束；匹配基于原始未解码路径（§8.1） |
-| 18 | 是否需要把 `Cookie` 头解析为独立 `cookies` 对象？ | 否：`Cookie` 原样保留在 `headers` 中，由 C 自行解析 |
-| 19 | 是否需要暴露 HTTP/1.1 trailer 字段？ | 否：v1 不暴露（随 body 到达），如需另加 `get_trailers` |
-| 20 | 回复 JSON 解析失败是否立即回 400？ | 否：计入失败上界，第 3 次非法回 500 `bad_reply`（与 v1.3 行为一致） |
-| 21 | 大二进制回复是否需要零拷贝通路（避免 base64 ×4/3）？ | v1 不做；按 §9.2 追加成对 buffer 接口，不重新引入结构体 |
-| 22 | `raw.header_lines` 是否需要逐字节保真（非 UTF-8 头值 base64）？ | 否：UTF-8 有损替换为 `U+FFFD`；如需逐字节保真另加 `header_lines_base64` 字段 |
-| 23 | 配置 JSON 是否支持从文件/环境变量加载？ | 否：由调用方读出后作为字符串传入，库只接受 NUL 结尾 UTF-8 |
-
----
-
-## 16. 迁移指南：v1.3 → v1.4（`send_reply` JSON 化）
-
-**影响范围**：仅 `chttp_send_reply` 的第三个参数与回复表达方式；`init` / `poll` / `get_meta` / `get_body` / `discard` / `free` / `local_addr` 的签名、返回码、超时与线程安全规则均不变。头文件移除 `chttp_reply_t` 与 `CHTTP_REPLY_MIN_SIZE`，任何引用这两个符号的 C 代码都无法直接编译，必须按本节迁移。`CHTTP_ABI_VERSION` 仍为 1（库未发布）。
-
-**字段映射**
-
-| v1.3 `chttp_reply_t` | v1.4 回复 JSON | 说明 |
-|---|---|---|
-| `abi_version` / `struct_size` / `reserved0` | 无 | 删除；schema 演进改为“缺失取默认、未知忽略”，见 §3.2 |
-| `status = 200` | `"status": 200` 或省略 | 默认即 200；`0` 仍兼容但标记弃用 |
-| `status = 204/304` | `"status": 204/304` | body 字段同样被忽略 |
-| `headers_json`（JSON 字符串） | `"headers": <该 JSON 对象>` | 原字符串就是对象文本，直接作为 `headers` 的值嵌入，无需改头文件结构 |
-| `body` + `body_len`（文本/任意字节） | `"body": "<文本>"` 或 `{"encoding":"base64","data":"..."}` | 文本需按 JSON 转义；二进制需 base64 编码，有 ×4/3 开销（见 §8.2） |
-| `body = NULL, body_len = 0` | 省略 `body` 或 `"body": null` | 空响应 |
-| 返回值 / `out_notfound_reason` | 不变 | 失败上界（连续 3 次 `INVALID_ARG` → 500 `bad_reply`）不变 |
-
-**迁移前（v1.3）**
-
-```c
-static const char payload[] = "{\"ok\":true}";
-chttp_reply_t rep = {0};
-rep.abi_version  = CHTTP_ABI_VERSION;
-rep.struct_size  = sizeof(rep);
-rep.status       = 200;
-rep.headers_json = "{\"content-type\":[\"application/json\"]}";
-rep.body         = (const uint8_t *)payload;
-rep.body_len     = sizeof(payload) - 1;
-chttp_send_reply(h, id, &rep, NULL);
-```
-
-**迁移后（v1.4）**
-
-```c
-static const char reply_json[] = "{\"status\":200,"
-                                 "\"headers\":{\"content-type\":[\"application/json\"]},"
-                                 "\"body\":\"{\\\"ok\\\":true}\"}";
-chttp_send_reply(h, id, reply_json, NULL);
-```
-
-**迁移步骤**
-
-1. 删除所有 `chttp_reply_t` 变量及其 `abi_version` / `struct_size` / `reserved0` 赋值。
-2. 把原 `headers_json` 字符串内容作为 `headers` 字段值嵌入新的 JSON 文本（示例中即原样平铺）。
-3. 把原 `body` / `body_len`：文本改写为 JSON 字符串并转义引号、反斜杠、控制字符；二进制先 base64 编码，改写为 `{"encoding":"base64","data":"..."}`。不要手工拼接未转义的用户数据，使用项目已有的 JSON 构建函数。
-4. 调用改为 `chttp_send_reply(h, id, reply_json, out_reason)`；`reply_json` 不必堆分配，静态/栈上 NUL 结尾字符串即可，返回后即可复用。
-5. 为 `INVALID_ARG` 增加新分支：现在除头和 body 超限外，**JSON 语法错误、根节点非对象、`status` 类型错误、base64 非法**也会返回 `INVALID_ARG`；调用方应记录完整 `reply_json` 的生成上下文以便对账。连续 3 次错误客户端会收到 500 `bad_reply`。
-6. 调整任何按 `sizeof(chttp_reply_t)` 做的缓冲区/兼容性判断；回复侧不再有 `struct_size` 概念。
-7. 重新编译并跑 §14 契约测试（C 侧 smoke.c）与新增的回复 JSON 用例。
-
-**已知取舍**：v1.3 的 body 指针可传任意二进制且无编码开销；v1.4 统一 JSON 后二进制需 base64，带来约 ×4/3 体积与编解码 CPU 开销。若回复大二进制是常态，请在 §15 #21 上反馈，以便增加与 `get_body` 对称的成对 buffer 接口，而不是回退到结构体。
-
----
-
-## 17. 迁移指南：v1.4 → v1.5（`get_meta` 分层）
-
-**影响范围**：仅 `get_meta` 输出 JSON 的结构；函数签名、探长/实取两步流程、返回码、缓存与租约语义、其他接口均不变。v1.4 的头文件与库二进制仍可链接（无 ABI 变化），但按扁平字段解析元信息的 C 代码会读不到数据，必须按本节调整。
-
-**字段映射**
-
-| v1.4 顶层字段 | v1.5 位置 | 说明 |
-|---|---|---|
-| `request_id` | 仍为顶层 | 不变 |
-| `method` / `http_version` | `raw` + `parsed` 各一份 | `raw` 为线上原样，`parsed` 为规范化结果；值通常相同，名称大小写可能不同 |
-| `uri` / `query_string` / `path` | `parsed` | 规范化语义不变；`raw.request_target` 提供线上原样 request-target |
-| `query` / `path_params` / `matched_route` | `parsed` | 解析结果不变 |
-| `scheme` / `authority` / `peer_addr` / `body_len` | `parsed` | 不变 |
-| `headers` | `parsed.headers` | 规范化结果（小写键、数组值）不变；`raw.header_lines` 新提供原始头行 |
-| 无对应项 | `raw.request_line` / `raw.header_lines` | 新增，仅用于调试与抓包对账 |
-
-**迁移步骤**
-
-1. JSON 解析代码从根节点直接取字段，改为先取 `parsed` 对象再取原字段（例如 C 侧 `json_object_get(root, "parsed")` 一层）。
-2. 调试/日志代码可改为读取 `raw.request_line` 与 `raw.header_lines`，直接打印线上收到的原始形态；业务逻辑不要依赖 `raw`。
-3. `out_json_len` 的探长用法不变；由于 JSON 新增两层对象，探长返回的 `need` 会增大，务必继续按 `need + 1` 分配（不要按 `max_header_bytes` 估算）。
-4. 如使用固定深度的 JSON 解析器，确认支持顶层 → `raw`/`parsed` → 字段的两层嵌套（最大深度 2）。
-5. 重新编译并跑 §14 契约测试，重点验证 `raw.header_lines` 的顺序/大小写/重复项与 `parsed.headers` 的小写合并结果符合预期。
-
-**兼容性说明**：`CHTTP_ABI_VERSION` 保持 1，头文件与导出函数签名未变；v1.5 属于 JSON schema 的**嵌套化重构**，按 §3.2 的规则本应视作破坏性变更，因库尚未发布而直接改版。若后续已发布版本需要再次调整 schema，必须提升 `CHTTP_ABI_VERSION` 并提供类似本节的迁移指南。
-
----
-
-## 18. 迁移指南：v1.5 → v1.6（`chttp_init` JSON 化）
-
-**影响范围**：仅 `chttp_init` 的第一个参数；`poll` / `get_meta` / `get_body` / `discard` / `send_reply` / `free` / `local_addr` 的签名与行为不变。头文件移除 `chttp_config_t` 与 `CHTTP_CONFIG_MIN_SIZE`，任何引用这两个符号的调用方代码都必须改写。`CHTTP_ABI_VERSION` 保持 1（库未发布）。
-
-**字段映射**（JSON 字段名与旧结构体成员一一对应）
-
-| v1.5 `chttp_config_t` | v1.6 配置 JSON | 说明 |
-|---|---|---|
-| `abi_version` / `struct_size` / `reserved0` | 无 | 删除；版本不再由调用方传入，未知字段按 §8.3 忽略 |
-| `listen_addr` | `"listen_addr"`（string，必填） | 值不变 |
-| `log_filter` | `"log_filter"`（string / null） | `NULL` → `null` 或省略；`""` 仍为有效字符串 |
-| `worker_threads` | `"worker_threads"`（integer） | `0` 仍表示自动 |
-| `queue_capacity` | `"queue_capacity"`（integer） | 同上 |
-| `max_inflight` | `"max_inflight"`（integer） | 同上 |
-| `request_timeout_ms` / `lease_timeout_ms` | 同名 integer | `0` 仍表示取默认值 |
-| `max_body_bytes` / `max_header_bytes` / `shutdown_timeout_ms` / `max_reply_bytes` | 同名 integer | 同上；声明默认值单位为字节/毫秒 |
-| `route_patterns`（换行字符串） | `"route_patterns"`（array<string>，推荐） | 原换行字符串仍可作为 string 传入并兼容拆分；推荐改为数组 |
-| 失败返回 | `INVALID_ARG` 覆盖 JSON 非法/类型/范围错误；`INIT_FAILED` 仍为 bind/runtime 失败 | 需在调用方区分处理 |
-
-**迁移前（v1.5）**
-
-```c
-chttp_config_t cfg = {0};
-cfg.abi_version = CHTTP_ABI_VERSION;
-cfg.struct_size = sizeof(cfg);
-cfg.listen_addr = "127.0.0.1:8080";
-cfg.queue_capacity = 256;
-cfg.route_patterns = "/echo/{id}";
-chttp_handle_t *h = NULL;
-if (chttp_init(&cfg, &h) != CHTTP_OK) return 1;
-```
-
-**迁移后（v1.6）**
-
-```c
-static const char config_json[] =
-    "{\"listen_addr\":\"127.0.0.1:8080\","
-    "\"queue_capacity\":256,"
-    "\"route_patterns\":[\"/echo/{id}\"]}";
-chttp_handle_t *h = NULL;
-if (chttp_init(config_json, &h) != CHTTP_OK) return 1;
-```
-
-**迁移步骤**
-
-1. 删除 `chttp_config_t` 变量、`abi_version` / `struct_size` / `reserved0` 赋值及任何 `sizeof(cfg)` 判断。
-2. 按 §8.3 构造 JSON：先写必填 `listen_addr`，再按需写数值字段；未显式写的字段自动取默认值，不必再填 `0`。
-3. `route_patterns` 由换行字符串改为字符串数组（原字符串写法仍兼容，但数组更易读且不需要转义换行）。
-4. 修改调用为 `chttp_init(config_json, &h)`；`config_json` 可为静态/栈上字符串，`init` 返回后即可复用或释放，库已复制全部配置。
-5. 为 `INVALID_ARG` 增加新分支：JSON 语法错误、根非对象、`listen_addr` 缺失/格式错、数值类型或范围错误、`route_patterns` 非法均返回该码；`INIT_FAILED` 仍只表示 bind/runtime 失败。
-6. 重新编译并跑 §14 契约测试（最小配置、完整配置、非法配置三类用例）。
-
-**兼容性说明**：v1.6 是配置入口的破坏性变更，因库尚未发布而直接改版，ABI 版本维持 1；按 §3.2，后续已发布版本再有破坏性变更必须提升 `CHTTP_ABI_VERSION`。
