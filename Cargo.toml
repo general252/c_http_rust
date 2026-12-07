@@ -1,0 +1,45 @@
+[package]
+name = "chttp"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "HTTP request proxy library for C callers (FFI over axum/hyper)"
+license = "MIT"
+publish = false
+
+[lib]
+name = "chttp"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+axum = "0.8"
+base64 = "0.22"
+bytes = "1"
+crossbeam-channel = "0.5"
+dashmap = "6"
+form_urlencoded = "1"
+futures-util = "0.3"
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+matchit = "0.8"
+parking_lot = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "net",
+    "sync",
+    "time",
+    "macros",
+    "io-util",
+] }
+tower = { version = "0.5", features = ["util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+uuid = { version = "1", features = ["v4"] }
+
+[profile.release]
+panic = "unwind"
