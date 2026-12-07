@@ -23,6 +23,12 @@ ifeq ($(OS),Windows_NT)
 EXE     := .exe
 # The DLL lives in the build directory, make it visible to the child process.
 RUN_ENV := PATH="$(LIBDIR):$$PATH"
+# Windows loads DLLs from the executable's directory first; keep a fresh copy
+# there so an outdated copy can never shadow the freshly built library.
+DLL     := $(wildcard $(LIBDIR)/chttp.dll)
+ifneq ($(strip $(DLL)),)
+COPY_DLL := cp -f $(DLL) .
+endif
 else
 EXE     :=
 RUN_ENV :=
@@ -45,6 +51,7 @@ all: $(TARGET)
 
 $(TARGET): echo.c ../chttp.h
 	$(CC) $(CFLAGS) -o $@ echo.c $(LDFLAGS) $(LIB) $(LDLIBS)
+	$(COPY_DLL)
 
 # `make run REQUESTS=1` serves one request and exits (handy for a quick check).
 PORT     ?= 8080
@@ -53,7 +60,7 @@ run: $(TARGET)
 	$(RUN_ENV) ./$(TARGET) $(PORT) $(REQUESTS)
 
 clean:
-	rm -f $(TARGET)
+	rm -f $(TARGET) $(if $(strip $(DLL)),chttp.dll,)
 
 # MSVC equivalent (run from a Developer Command Prompt):
 #   cl /nologo /W3 /I.. echo.c ..\target\release\chttp.dll.lib /Fe:echo.exe

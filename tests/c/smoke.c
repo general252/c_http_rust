@@ -221,10 +221,11 @@ int main(void)
         chttp_free(h);
         return fail("chttp_get_meta", rc);
     }
-    if (strstr(meta, "\"request_id\":\"") == NULL ||
+    if (strstr(meta, "\"request_id\": \"") == NULL ||
         strstr(meta, "/echo/{id}") == NULL ||
-        strstr(meta, "\"path\":\"/echo/42\"") == NULL ||
-        strstr(meta, "\"tag\":[\"a\",\"b\"]") == NULL ||
+        strstr(meta, "\"path\": \"/echo/42\"") == NULL ||
+        strstr(meta, "\"tag\"") == NULL ||
+        strstr(meta, "\"query_string\": \"tag=a&tag=b\"") == NULL ||
         strstr(meta, "\"raw\"") == NULL) {
         fprintf(stderr, "meta json: %s\n", meta);
         free(meta);

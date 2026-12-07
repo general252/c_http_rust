@@ -57,5 +57,7 @@ pub fn meta_json(payload: &Payload) -> String {
         }
     });
 
-    doc.to_string()
+    // Pretty-printed (2-space indent) so the JSON handed to C is readable in
+    // logs and debugging tools. Serialization of a `Value` cannot fail.
+    serde_json::to_string_pretty(&doc).unwrap_or_else(|_| doc.to_string())
 }
