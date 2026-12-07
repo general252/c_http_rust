@@ -13,12 +13,18 @@
  *   gcc -I. examples/echo.c -Ltarget/release -lchttp -o echo.exe
  */
 
+#ifdef _MSC_VER
+/* localtime() is safe here (single-threaded example); silence MSVC C4996. */
+#  define _CRT_SECURE_NO_WARNINGS
+#endif
+
 #include "chttp.h"
 
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static const char *reason_text(int32_t reason)
 {
@@ -116,18 +122,32 @@ int main(int argc, char **argv)
             continue;
         }
 
-        printf("--- request %s (body_len=%llu) ---\n%s\n",
-               id, (unsigned long long)body_len, meta);
+        // printf("--- request %s (body_len=%llu) ---\n%s\n", id, (unsigned long long)body_len, meta);
         if (body_read > 0) {
-            printf("body: %.*s\n", (int)body_read, (const char *)body);
+            // printf("body: %.*s\n", (int)body_read, (const char *)body);
         }
         fflush(stdout);
 
-        /* Reply. `{}` would be a 200 with an empty body. */
-        static const char reply_json[] =
-            "{\"status\":200,"
-            "\"headers\":{\"content-type\":\"text/plain; charset=utf-8\"},"
-            "\"body\":\"ok: handled by C\\n\"}";
+        /* Reply with a text body that carries the current local time.
+           `{}` would be a 200 with an empty body. */
+        char reply_json[512];
+        time_t now = time(NULL);
+        struct tm *tmv = localtime(&now);
+        if (tmv != NULL) {
+            snprintf(reply_json, sizeof reply_json,
+                     "{\"status\":200,"
+                     "\"headers\":{\"content-type\":\"text/plain; charset=utf-8\"},"
+                     "\"body\":\"ok: handled by C at "
+                     "%04d-%02d-%02d %02d:%02d:%02d\\n\"}",
+                     tmv->tm_year + 1900, tmv->tm_mon + 1, tmv->tm_mday,
+                     tmv->tm_hour, tmv->tm_min, tmv->tm_sec);
+        } else {
+            snprintf(reply_json, sizeof reply_json,
+                     "{\"status\":200,"
+                     "\"headers\":{\"content-type\":\"text/plain; charset=utf-8\"},"
+                     "\"body\":\"ok: handled by C\\n\"}");
+        }
+
         reason = 0;
         rc = chttp_send_reply(h, id, reply_json, &reason);
         if (rc != CHTTP_OK) {
