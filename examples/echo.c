@@ -5,6 +5,8 @@
  *   port          listen port (default 8080, 0 lets the OS choose)
  *   max_requests  stop after N requests (0 = run until Ctrl+C)
  *
+ * Build (make):
+ *   make -C examples            # or: make -C examples run REQUESTS=1
  * Build (MSVC):
  *   cl /nologo /W3 /I. examples\echo.c target\release\chttp.dll.lib
  * Build (gcc / MinGW):
