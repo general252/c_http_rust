@@ -84,7 +84,8 @@ async fn run(inner: Arc<Inner>) {
         }
 
         let started = Instant::now();
-        let connected = session_once(&inner, &mut shutdown).await;
+        let attempt = failures.saturating_add(1);
+        let connected = session_once(&inner, &mut shutdown, attempt).await;
         if *shutdown.borrow_and_update() {
             break;
         }
@@ -100,6 +101,7 @@ async fn run(inner: Arc<Inner>) {
         };
 
         tracing::warn!(
+            connected,
             failures,
             delay_ms = delay.as_millis() as u64,
             "tunnel session ended, reconnecting"
@@ -119,16 +121,34 @@ async fn run(inner: Arc<Inner>) {
 }
 
 /// Run one WebSocket + yamux session. Returns true if the WebSocket connected.
-async fn session_once(inner: &Arc<Inner>, shutdown: &mut watch::Receiver<bool>) -> bool {
+async fn session_once(
+    inner: &Arc<Inner>,
+    shutdown: &mut watch::Receiver<bool>,
+    attempt: u32,
+) -> bool {
     let url = inner.config.tunnel_server.clone();
+    let started = Instant::now();
+    tracing::debug!(%url, attempt, "tunnel websocket connecting");
+
     let (ws, _) = match connect_async(url.as_str()).await {
         Ok(pair) => pair,
         Err(error) => {
-            tracing::warn!(%error, %url, "tunnel websocket connect failed");
+            tracing::warn!(
+                %url,
+                attempt,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                error = %error,
+                "tunnel websocket connect failed"
+            );
             return false;
         }
     };
-    tracing::info!(%url, "tunnel websocket connected");
+    tracing::info!(
+        %url,
+        attempt,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "tunnel websocket connected"
+    );
 
     let (reader, writer) = ws_transport::spawn_pump(
         ws,
