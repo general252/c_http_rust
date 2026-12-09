@@ -1,4 +1,4 @@
-//! `chttp_send_reply`: validate the reply JSON and hand it to the handler.
+//! `chttp_send_reply`：校验回复 JSON 并交给处理器。
 
 use std::os::raw::c_char;
 
@@ -28,7 +28,7 @@ pub unsafe fn send_reply(
     let inner = unsafe { &*handle }.inner.clone();
     let _guard = inner.gate.read();
 
-    // A reply for an id that is not waiting is a normal business outcome.
+    // 对不在等待中的 `id` 回复属于正常业务结果。
     if !inner.pending.contains_key(id) {
         return super::not_found(&inner, id, out_notfound_reason);
     }
@@ -45,8 +45,8 @@ pub unsafe fn send_reply(
     let data = match parsed {
         Ok(data) => data,
         Err(error) => {
-            // Invalid arguments do not consume the waiting entry, but three
-            // consecutive failures terminate the request with 500 bad_reply.
+            // 无效参数不会消费等待条目，但连续三次
+            // 失败会以 500 `bad_reply` 终止请求。
             let count = match inner.pending.get(id) {
                 Some(entry) => entry.bump_bad_reply(),
                 None => 0,
@@ -71,14 +71,14 @@ pub unsafe fn send_reply(
     };
 
     if !entry.send(ReplyMsg::Reply(data)) {
-        // The handler future is gone: client disconnected or shutdown.
+        // 处理器的 `future` 已消失：客户端断开或关停。
         inner.leases.remove(id);
         inner.record_reason(id, Reason::ClientGone);
         inner.ids.remove(id);
         return super::not_found_code(CHTTP_NF_CLIENT_GONE, out_notfound_reason);
     }
 
-    // Replying releases the lease immediately instead of waiting for timeout.
+    // 回复会立即释放租约，而不必等待超时。
     inner.leases.remove(id);
     inner.record_reason(id, Reason::Finalized);
     inner.ids.remove(id);

@@ -1,11 +1,11 @@
-//! Strict parser for the first line of an inbound yamux stream:
-//! `CONNECT tcp://host:port\r\n`.
+//! 入站 yamux 流首行的严格解析器：解析 `CONNECT tcp://host:port\r\n`
+//! 这一格式。
 
 use std::net::IpAddr;
 
 const PREFIX: &[u8] = b"CONNECT tcp://";
 
-/// A validated CONNECT target extracted from the first line.
+/// 从首行提取的经过校验的 CONNECT 目标。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConnectTarget {
     pub host: String,
@@ -35,10 +35,10 @@ impl ParseError {
     }
 }
 
-/// Parse a complete first line including its trailing `\r\n`.
+/// 解析完整的首行，包括结尾的 `\r\n`。
 ///
-/// `max_bytes` counts the terminator as well. Only `CONNECT tcp://host:port` is
-/// accepted: no path, query, fragment, userinfo, whitespace or extra headers.
+/// `max_bytes` 也计入终止符。只接受 `CONNECT tcp://host:port`：
+/// 不允许 path、query、fragment、userinfo、空白或额外的 header。
 pub fn parse(line: &[u8], max_bytes: usize) -> Result<ConnectTarget, ParseError> {
     if line.len() > max_bytes {
         return Err(ParseError::TooLong);

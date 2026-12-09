@@ -1,4 +1,4 @@
-//! `chttp_get_body`: raw byte copy into the caller buffer, consuming the lease.
+//! `chttp_get_body`：将原始字节复制到调用方缓冲区，并消费租约。
 
 use std::os::raw::c_char;
 use std::sync::atomic::Ordering;
@@ -42,7 +42,7 @@ pub unsafe fn get_body(
     };
     let need = payload.body.len();
 
-    // An empty body unifies probe and real read: always OK, always consumes.
+    // 空 `body` 统一了探测与真实读取：始终成功，且始终消费。
     if need == 0 {
         let entry = match inner.leases.get(id) {
             Some(entry) => entry,
@@ -65,7 +65,7 @@ pub unsafe fn get_body(
         return CHTTP_OK;
     }
 
-    // Probes and short buffers never consume the lease and may be retried.
+    // 探测和过短的缓冲区绝不会消费租约，可以重试。
     if body_buf.is_null() || body_buf_len < need {
         unsafe { *out_body_len = need };
         return CHTTP_ERR_BUFFER_TOO_SMALL;

@@ -1,11 +1,11 @@
-//! Parsing and validation of the configuration JSON accepted by `chttp_init`.
+//! `chttp_init` 接受的配置 JSON 的解析与校验。
 //!
-//! Rules (see DESIGN §8.3):
-//! * root must be a JSON object;
-//! * `listen_addr` is mandatory;
-//! * all other fields are optional, `0` means "use the default" for numeric
-//!   fields and unknown fields are ignored;
-//! * numeric fields must be JSON integers (no floats, booleans or strings).
+//! 规则（见 DESIGN §8.3）：
+//! * 根必须是 JSON 对象；
+//! * `listen_addr` 必填；
+//! * 其他字段均为可选；对数值字段而言，`0` 表示“使用默认值”，
+//!   未知字段将被忽略；
+//! * 数值字段必须是 JSON 整数（不能是浮点数、布尔值或字符串）。
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
@@ -13,11 +13,11 @@ use std::time::Duration;
 use http::Uri;
 use serde_json::{Map, Value};
 
-/// Maximum accepted byte length of the configuration JSON (without NUL).
+/// 配置 JSON 可接受的最大字节长度（不含 NUL）。
 pub const MAX_CONFIG_BYTES: usize = 2 * 1024 * 1024;
-/// Maximum accepted byte length of all route patterns combined.
+/// 所有路由模式合计的最大字节长度。
 pub const MAX_PATTERN_BYTES: usize = 1024 * 1024;
-/// Maximum number of route patterns.
+/// 路由模式的最大数量。
 pub const MAX_PATTERNS: usize = 4096;
 
 const DEFAULT_QUEUE_CAPACITY: u64 = 1024;
@@ -38,8 +38,8 @@ const MAX_TUNNEL_SERVER_BYTES: usize = 4096;
 const MAX_TUNNEL_ALLOW_ENTRIES: usize = 1024;
 const MAX_TUNNEL_ALLOW_ENTRY_BYTES: usize = 1024;
 
-/// A target filter for the outbound CONNECT tunnel. An empty rule list means
-/// every target is allowed; once any rule is present, only matches are allowed.
+/// 出站 CONNECT 隧道的目标过滤器。规则列表为空表示允许所有目标；
+/// 一旦存在任何规则，则仅允许匹配的目标。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AllowRule {
     HostPort(String, u16),
@@ -48,7 +48,7 @@ pub enum AllowRule {
 }
 
 impl AllowRule {
-    /// Whether this rule accepts `host:port`.
+    /// 该规则是否接受 `host:port`。
     pub fn matches(&self, host: &str, port: u16) -> bool {
         match self {
             AllowRule::HostPort(rule_host, rule_port) => {
@@ -99,7 +99,7 @@ fn ip_in_cidr(ip: IpAddr, network: IpAddr, prefix: u8) -> bool {
     }
 }
 
-/// Fully validated configuration, copied out of the caller's JSON string.
+/// 经过完整校验的配置，从调用方的 JSON 字符串中复制而来。
 #[derive(Clone, Debug)]
 pub struct Config {
     pub listen_addr: String,
@@ -114,7 +114,7 @@ pub struct Config {
     pub shutdown_timeout_ms: u64,
     pub max_reply_bytes: usize,
     pub route_patterns: Vec<String>,
-    /// Empty or absent disables the outbound tunnel entirely.
+    /// 为空或缺失时完全禁用出站隧道。
     pub tunnel_server: String,
     pub tunnel_handshake_timeout_ms: u64,
     pub tunnel_header_max_bytes: usize,
@@ -139,8 +139,8 @@ impl Config {
         Duration::from_millis(self.shutdown_timeout_ms)
     }
 
-    /// Upper bound for the raw `reply_json` byte length (without NUL), derived
-    /// from the configured limits instead of adding a new configuration field.
+    /// 原始 `reply_json` 字节长度（不含 NUL）的上限，由已配置的限制推导得出，
+    /// 而不是新增一个配置字段。
     pub fn reply_json_limit(&self) -> usize {
         self.max_reply_bytes
             .saturating_mul(4)
@@ -166,7 +166,7 @@ impl Config {
     }
 }
 
-/// Parse and validate the configuration JSON bytes (without the trailing NUL).
+/// 解析并校验配置 JSON 的字节（不含末尾的 NUL）。
 pub fn parse(bytes: &[u8]) -> Result<Config, String> {
     if bytes.len() > MAX_CONFIG_BYTES {
         return Err(format!(
@@ -206,7 +206,7 @@ pub fn parse(bytes: &[u8]) -> Result<Config, String> {
         Some(_) => return Err("log_filter must be a string or null".to_string()),
     };
 
-    // `worker_threads == 0` means "auto" (available parallelism).
+    // `worker_threads == 0` 表示“自动”（可用的并行度）。
     let worker_threads = match opt_int(obj, "worker_threads")? {
         None | Some(0) => std::thread::available_parallelism()
             .map(|n| n.get())
@@ -394,8 +394,8 @@ pub fn parse(bytes: &[u8]) -> Result<Config, String> {
     })
 }
 
-/// Read an optional JSON integer field. `Value::Null` is not an integer and is
-/// therefore rejected; missing fields return `None`.
+/// 读取可选的 JSON 整数字段。`Value::Null` 不是整数，
+/// 因此会被拒绝；缺失字段返回 `None`。
 fn opt_int(obj: &Map<String, Value>, name: &str) -> Result<Option<u64>, String> {
     match obj.get(name) {
         None => Ok(None),
@@ -590,8 +590,8 @@ fn parse_allow_targets(value: Option<&Value>) -> Result<Vec<AllowRule>, String> 
     Ok(rules)
 }
 
-/// `route_patterns` accepts a JSON array of strings or a single newline
-/// separated string. Entries are trimmed, empty entries are skipped.
+/// `route_patterns` 接受由字符串组成的 JSON 数组或单个以换行分隔的字符串。
+/// 条目会被去除首尾空白，空条目会被跳过。
 fn parse_patterns(value: Option<&Value>) -> Result<Vec<String>, String> {
     let mut patterns: Vec<String> = Vec::new();
     match value {
@@ -642,9 +642,9 @@ fn push_pattern(patterns: &mut Vec<String>, raw: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Light-weight syntax validation performed in addition to `matchit`'s own
-/// checks: balanced braces, non-empty parameter names, unique names, catch-all
-/// only as the last segment.
+/// 除 `matchit` 自身的检查之外，还执行轻量级语法校验：花括号配对、
+/// 参数名非空、参数名唯一，
+/// 以及 `catch-all` 只能作为最后一段。
 fn validate_pattern(pattern: &str) -> Result<(), String> {
     if !pattern.starts_with('/') {
         return Err(format!("route pattern '{pattern}' must start with '/'"));

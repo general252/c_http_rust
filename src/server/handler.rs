@@ -1,11 +1,11 @@
-//! The request handler: parse, match, register, enqueue, wait for the C side,
-//! then write the HTTP response.
+//! 请求处理器：解析、匹配、注册、入队、等待 C 侧，
+//! 然后写入 HTTP 响应。
 //!
-//! Creation order is important (DESIGN §2):
-//! 1. acquire an `max_inflight` permit (503 `queue_full` otherwise),
-//! 2. register the pending oneshot **before** enqueueing,
-//! 3. enqueue non-blocking (503 `queue_full` on failure),
-//! 4. wait on `reply / shutdown / total timeout / lease expiry`.
+//! 创建顺序很重要（DESIGN §2）：
+//! 1. 获取一个 `max_inflight` 许可（否则返回 503 `queue_full`），
+//! 2. 在入队**之前**注册 pending oneshot，
+//! 3. 非阻塞入队（失败时返回 503 `queue_full`），
+//! 4. 等待 `reply / shutdown / total timeout / lease expiry`。
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -36,21 +36,21 @@ use crate::server::head::{self, RawHead};
 use crate::server::ids;
 use crate::server::query;
 
-/// Axum fallback handler for every method and path.
+/// 适用于所有方法和路径的 Axum 兜底 handler。
 pub async fn handle(State(inner): State<Arc<Inner>>, req: Request) -> Response {
     let started = Instant::now();
     let deadline = started + inner.config.request_timeout();
     let (parts, body) = req.into_parts();
 
-    // The same deadline bounds the response write (enforced by `TeeStream`).
+    // 响应写入受同一截止时间约束（由 `TeeStream` 强制执行）。
     let write_deadline = parts.extensions.get::<WriteDeadline>().cloned();
     if let Some(write_deadline) = &write_deadline {
         write_deadline.set(deadline);
     }
 
     let raw_head = parts.extensions.get::<RawHead>();
-    // The header block (everything after the request line) is limited by
-    // `max_header_bytes`; a complete head that exceeds it is rejected with 431.
+    // 请求头块（请求行之后的所有内容）受 `max_header_bytes` 限制；
+    // 超过该限制的完整请求头会被以 431 拒绝。
     if let Some(raw) = raw_head {
         let header_bytes = header_block_len(&raw.0);
         if header_bytes > inner.config.max_header_bytes {
@@ -121,7 +121,7 @@ pub async fn handle(State(inner): State<Arc<Inner>>, req: Request) -> Response {
         return error_response(StatusCode::SERVICE_UNAVAILABLE, "shutting_down", Some(&id));
     }
 
-    // Back-pressure: at most `max_inflight` requests may be queued or in flight.
+    // 背压：最多只能有 `max_inflight` 个请求排队或在处理中。
     let permit = match inner.sem.clone().try_acquire_owned() {
         Ok(permit) => permit,
         Err(_) => {
@@ -186,7 +186,7 @@ pub async fn handle(State(inner): State<Arc<Inner>>, req: Request) -> Response {
             Reason::Finalized,
         ),
         Outcome::Message(Err(_)) => {
-            // The sender was dropped without a reply (free / cleanup task).
+            // 发送方在未回复的情况下被丢弃（free / cleanup 任务）。
             if inner.is_closing() {
                 (
                     error_response(StatusCode::SERVICE_UNAVAILABLE, "shutting_down", Some(&id)),
@@ -235,7 +235,7 @@ enum BodyError {
     Read(String),
 }
 
-/// Read the whole request body, enforcing `max_body_bytes`.
+/// 读取整个请求 body，并强制执行 `max_body_bytes`。
 async fn read_body(mut body: Body, limit: usize) -> Result<Bytes, BodyError> {
     let mut buffer: Vec<u8> = Vec::new();
     loop {
@@ -255,8 +255,8 @@ async fn read_body(mut body: Body, limit: usize) -> Result<Bytes, BodyError> {
     Ok(Bytes::from(buffer))
 }
 
-/// Size of the header block of a captured head: everything after the request
-/// line, including the terminating CRLF.
+/// 捕获的请求头中请求头块的大小：请求行之后的所有内容，
+/// 包括结尾的 CRLF。
 fn header_block_len(head: &[u8]) -> usize {
     match head.windows(2).position(|window| window == b"\r\n") {
         Some(position) => head.len() - (position + 2),
@@ -264,8 +264,8 @@ fn header_block_len(head: &[u8]) -> usize {
     }
 }
 
-/// Build the `raw` layer from the recorded head, with a best-effort fallback
-/// when the head could not be captured (e.g. pipelined request).
+/// 根据记录到的请求头构建 `raw` 层；当请求头未能捕获时
+/// （例如 pipelined 请求），采用尽力而为的回退方案。
 fn build_raw(raw: Option<&RawHead>, parts: &http::request::Parts) -> RawParts {
     if let Some(raw) = raw {
         if let Some(parsed) = head::parse_head(&raw.0) {
@@ -298,7 +298,7 @@ fn build_raw(raw: Option<&RawHead>, parts: &http::request::Parts) -> RawParts {
     }
 }
 
-/// Split a request-target into `(path, query_string, authority, normalized_uri)`.
+/// 将 request-target 拆分为 `(path, query_string, authority, normalized_uri)`。
 fn split_target(target: &str, host: Option<&str>) -> (String, String, Option<String>, String) {
     let host = host.map(str::to_string);
 
@@ -344,7 +344,7 @@ fn split_target(target: &str, host: Option<&str>) -> (String, String, Option<Str
     (path, query, host, normalized)
 }
 
-/// Group `HeaderMap` entries by lower-case name; values are always arrays.
+/// 按小写名称对 `HeaderMap` 条目分组；值始终是数组。
 fn group_headers(headers: &HeaderMap) -> Vec<(String, Vec<String>)> {
     let mut out: Vec<(String, Vec<String>)> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
@@ -392,8 +392,8 @@ fn build_reply(data: ReplyData, id: &str) -> Response {
     }
 }
 
-/// Error responses always carry the request id (body and `x-request-id` header)
-/// when it is known.
+/// 当请求 id 已知时，错误响应总是携带该 id
+/// （body 和 `x-request-id` 头）。
 fn error_response(status: StatusCode, code: &str, id: Option<&str>) -> Response {
     let body = match id {
         Some(id) => serde_json::json!({"error": code, "request_id": id}).to_string(),
@@ -413,13 +413,13 @@ fn error_response(status: StatusCode, code: &str, id: Option<&str>) -> Response 
         .unwrap_or_else(|_| Response::new(Body::empty()))
 }
 
-/// 500 `internal` response used when the handler panics.
+/// handler 发生 panic 时使用的 500 `internal` 响应。
 pub(crate) fn internal_error_response() -> Response {
     error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal", None)
 }
 
 trait CloseResponse {
-    /// Mark the connection as non-reusable (body was not fully consumed).
+    /// 将连接标记为不可复用（body 未被完整消费）。
     fn with_close(self) -> Response;
 }
 
@@ -431,7 +431,7 @@ impl CloseResponse for Response {
     }
 }
 
-/// Remove lease / pending entries and record the terminal reason.
+/// 移除 lease / pending 条目并记录终止原因。
 fn cleanup(inner: &Inner, id: &str, reason: Reason) {
     inner.leases.remove(id);
     inner.pending.remove(id);
@@ -439,8 +439,8 @@ fn cleanup(inner: &Inner, id: &str, reason: Reason) {
     inner.ids.remove(id);
 }
 
-/// Drop guard used when the handler future is cancelled (client disconnect):
-/// it releases the id and reports `CLIENT_GONE` for later FFI calls.
+/// 当 handler future 被取消（客户端断开）时使用的 Drop guard：
+/// 它释放 id，并为后续的 FFI 调用记录 `CLIENT_GONE`。
 struct RequestGuard {
     inner: Arc<Inner>,
     id: String,
@@ -475,13 +475,13 @@ impl Drop for RequestGuard {
     }
 }
 
-/// Response body wrapper that keeps the `max_inflight` permit alive until the
-/// body has been written out (or the connection has been closed).
+/// Response body 包装器，使 `max_inflight` 许可在 body 写出完成
+/// （或连接关闭）之前一直保持有效。
 struct PermitBody {
     inner: Body,
     _permit: OwnedSemaphorePermit,
-    /// Cleared once the response has been written, so a later request on the
-    /// same keep-alive connection is not bound by this deadline.
+    /// 响应写出后清除，这样同一 keep-alive 连接上的后续请求
+    /// 不受此截止时间约束。
     write_deadline: Option<WriteDeadline>,
 }
 

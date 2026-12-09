@@ -1,4 +1,4 @@
-//! `chttp_poll_request`.
+//! `chttp_poll_request` 的实现。
 
 use std::os::raw::c_char;
 use std::sync::atomic::AtomicBool;
@@ -13,7 +13,7 @@ use crate::ffi::check;
 use crate::handle::chttp_handle;
 use crate::lease::LeaseEntry;
 
-/// Minimum caller buffer size guaranteed to hold any request id plus NUL.
+/// 调用方缓冲区的最小尺寸，保证可容纳任意请求 `id` 加 NUL。
 const ID_BUFFER_MIN: usize = 65;
 
 pub unsafe fn poll(
@@ -27,7 +27,7 @@ pub unsafe fn poll(
         return CHTTP_ERR_INVALID_ARG;
     }
     if request_id_buf_len < ID_BUFFER_MIN {
-        // Do not consume anything on an invalid buffer.
+        // 缓冲区无效时不消费任何内容。
         return CHTTP_ERR_INVALID_ARG;
     }
     unsafe { *out_body_len = 0 };
@@ -35,12 +35,12 @@ pub unsafe fn poll(
     let inner = unsafe { &*handle }.inner.clone();
     let _guard = inner.gate.read();
 
-    // `0` is non-blocking, `u64::MAX` waits forever, anything else is a
-    // millisecond budget measured with a monotonic clock.
+    // `0` 表示非阻塞，`u64::MAX` 表示永久等待，其他值是以单调时钟
+    // 计量的毫秒预算。
     let deadline = if timeout_ms == u64::MAX {
         None
     } else {
-        // An overflowing deadline behaves like an infinite wait.
+        // 溢出的截止时间按无限等待处理。
         Instant::now().checked_add(Duration::from_millis(timeout_ms))
     };
 
@@ -79,8 +79,8 @@ pub unsafe fn poll(
         };
 
         if inner.is_closing() {
-            // Drop the item instead of leasing it; the handler is being woken
-            // by the shutdown broadcast.
+            // 直接丢弃该条目而不建立租约；处理器正由
+            // 关停广播唤醒。
             inner.pending.remove(&item.id);
             inner.record_reason(&item.id, Reason::Finalized);
             inner.ids.remove(&item.id);
@@ -89,22 +89,22 @@ pub unsafe fn poll(
 
         let now = Instant::now();
         if item.payload.deadline <= now {
-            // The request already timed out before anyone could lease it.
+            // 在任何人能够建立租约之前，请求就已超时。
             inner.pending.remove(&item.id);
             inner.record_reason(&item.id, Reason::RequestTimeout);
             inner.ids.remove(&item.id);
             continue;
         }
 
-        // The handler can disappear before the request is polled (client went
-        // away). Never lease an orphaned request.
+        // 处理器可能在请求被轮询之前消失（客户端已
+        // 离开）。绝不为孤立请求建立租约。
         if !inner.pending.contains_key(&item.id) {
             inner.record_reason_if_absent(&item.id, Reason::ClientGone);
             inner.ids.remove(&item.id);
             continue;
         }
 
-        // The lease never outlives the request deadline.
+        // 租约的存活时间绝不超过请求的截止时间。
         let lease_deadline = (now + inner.config.lease_timeout()).min(item.payload.deadline);
         inner.leases.insert(
             item.id.clone(),
@@ -115,7 +115,7 @@ pub unsafe fn poll(
                 deadline: lease_deadline,
             },
         );
-        // Wake the handler's lease timer with the effective deadline.
+        // 以有效截止时间唤醒处理器的租约定时器。
         item.signal.set_deadline(lease_deadline);
 
         let body_len = item.payload.body.len() as u64;
@@ -130,7 +130,7 @@ pub unsafe fn poll(
                 return CHTTP_OK;
             }
             Err(_) => {
-                // Cannot happen with the validated 65 byte minimum.
+                // 在已校验的 65 字节最小值下不可能发生。
                 inner.leases.remove(&item.id);
                 inner.pending.remove(&item.id);
                 inner.record_reason(&item.id, Reason::Finalized);

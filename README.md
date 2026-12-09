@@ -24,6 +24,7 @@
 | `tests/ffi_flow.rs`、`tests/c/smoke.c` | Rust 集成测试与 C 契约测试 |
 | `docs/DESIGN.md` | 接口与实现规范（ABI、状态机、超时、JSON schema、构建交付） |
 | `docs/CODE_GUIDE.md` | 代码结构与核心逻辑解读 |
+| `docs/READING_GUIDE.md` | 代码阅读路线：按什么顺序读、读时盯住什么 |
 
 ## 快速开始
 

@@ -1,5 +1,5 @@
-//! Per-stream handling: CONNECT handshake, target resolution and raw duplex
-//! forwarding between a yamux stream and an outbound TCP connection.
+//! 每流处理：CONNECT 握手、目标解析，
+//! 以及在 yamux 流与出站 TCP 连接之间的原始双向转发。
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
@@ -13,7 +13,7 @@ use tokio_util::compat::TokioAsyncReadCompatExt;
 use crate::handle::Inner;
 use crate::tunnel::connect_line::{self, ConnectTarget};
 
-/// Serve one inbound yamux stream. A failure only affects this stream.
+/// 服务一个入站 yamux 流。失败只影响该流。
 pub async fn serve(stream: yamux::Stream, inner: Arc<Inner>, stream_sem: Arc<Semaphore>) {
     let stream_id = stream.id();
     let Ok(permit) = stream_sem.try_acquire_owned() else {
@@ -48,8 +48,8 @@ async fn serve_inner(stream: yamux::Stream, inner: Arc<Inner>) -> Result<(), Str
     let (tcp, target_host, target_port) = handshake;
     tracing::debug!(host = %target_host, port = target_port, "tunnel target connected");
 
-    // Bytes read past the CRLF belong to the forwarded payload, not to the
-    // handshake. BufReader keeps them buffered; flush them first.
+    // 越过 CRLF 读取到的字节属于被转发的载荷，而非握手内容。
+    // BufReader 将它们保留在缓冲区中；先将其刷出。
     let leftover = reader.buffer().to_vec();
     let tcp = tcp.compat();
     let (mut yamux_read, mut yamux_write) = reader.split();
@@ -85,10 +85,10 @@ async fn serve_inner(stream: yamux::Stream, inner: Arc<Inner>) -> Result<(), Str
     Ok(())
 }
 
-/// Resolve a CONNECT target to an outbound TCP connection.
+/// 将 CONNECT 目标解析为出站 TCP 连接。
 ///
-/// `port == 0` always means this instance's own HTTP listener; the `host`
-/// field is ignored. Unspecified bind addresses are rewritten to loopback.
+/// `port == 0` 始终表示本实例自身的 HTTP 监听器；`host`
+/// 字段会被忽略。未指定的绑定地址会被改写为回环地址。
 async fn connect_target(
     target: &ConnectTarget,
     inner: &Inner,

@@ -1,9 +1,9 @@
-//! `request_id` normalization and in-flight uniqueness.
+//! `request_id` 规范化及 in-flight 唯一性。
 //!
-//! An upstream `X-Request-Id` matching `[A-Za-z0-9._-]{1,63}` is reused. When it
-//! collides with an in-flight id a random suffix is appended (the base is
-//! truncated first if needed), which keeps the total length within 63 bytes.
-//! Otherwise a UUIDv4 is generated.
+//! 匹配 `[A-Za-z0-9._-]{1,63}` 的上游 `X-Request-Id` 会被复用。
+//! 当它与某个 in-flight id 冲突时，会追加一个随机后缀（必要时先截断基础部分），
+//! 从而使总长度保持在 63 字节以内。
+//! 否则会生成一个 UUIDv4。
 
 use std::time::Instant;
 
@@ -11,7 +11,7 @@ use dashmap::DashMap;
 use dashmap::mapref::entry::Entry;
 use uuid::Uuid;
 
-/// Maximum id length guaranteed by the library (buffer needs 65 bytes).
+/// 库保证的最大 id 长度（缓冲区需要 65 字节）。
 pub const ID_MAX_LEN: usize = 63;
 
 pub fn valid_request_id(id: &str) -> bool {
@@ -22,7 +22,7 @@ pub fn valid_request_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
 }
 
-/// Claim a unique id in the in-flight set.
+/// 在 in-flight 集合中占用一个唯一的 id。
 pub fn normalize(ids: &DashMap<String, Instant>, requested: Option<&str>) -> String {
     if let Some(id) = requested.filter(|value| valid_request_id(value)) {
         if let Some(claimed) = claim(ids, id) {
@@ -38,7 +38,7 @@ pub fn normalize(ids: &DashMap<String, Instant>, requested: Option<&str>) -> Str
         }
     }
 
-    // Practically unreachable; keep the length contract anyway.
+    // 实际上不可达；但仍需遵守长度约定。
     let id = format!("r-{}", &Uuid::new_v4().simple().to_string()[..16]);
     ids.insert(id.clone(), Instant::now());
     id

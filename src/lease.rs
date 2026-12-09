@@ -1,8 +1,8 @@
-//! Lease table entry.
+//! 租约表条目。
 //!
-//! A lease exists from a successful `poll` until the body has been read, the
-//! request has been abandoned, the lease expired, or the request was replied
-//! to. The table itself lives in [`crate::handle::Inner`].
+//! 租约从 `poll` 成功开始存在，直到 `body` 被读取、请求被放弃、
+//! 租约过期或请求已回复为止。
+//! 表本身位于 [`crate::handle::Inner`] 中。
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -13,11 +13,11 @@ use crate::payload::Payload;
 
 pub struct LeaseEntry {
     pub payload: Arc<Payload>,
-    /// `false` until a `get_body` wins the compare-and-swap; guarantees that at
-    /// most one concurrent reader copies the body out.
+    /// 在 `get_body` 的比较并交换成功之前为 `false`；保证至多一个并发读取者
+    /// 复制 `body`。
     pub consumed: AtomicBool,
     pub signal: Arc<LeaseSignal>,
-    /// `min(poll_time + lease_timeout_ms, request_deadline)`.
+    /// 截止时间：`min(poll_time + lease_timeout_ms, request_deadline)`。
     pub deadline: Instant,
 }
 
@@ -27,11 +27,11 @@ impl LeaseEntry {
     }
 }
 
-/// Once-per-second housekeeping.
+/// 每秒一次的清理维护。
 ///
-/// The handler itself wakes up when the lease expires and writes the 503; this
-/// task only removes leftovers (for example when the handler already finished)
-/// and prunes stale bookkeeping. It never wakes anybody for timeout purposes.
+/// 处理器自身会在租约到期时唤醒并写入 503；本任务只清理遗留项
+/// （例如处理器已经结束的情况）并修剪过期的簿记。
+/// 它不会为了超时而唤醒任何人。
 pub async fn janitor(inner: Arc<crate::handle::Inner>) {
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -60,8 +60,8 @@ pub async fn janitor(inner: Arc<crate::handle::Inner>) {
             }
         }
 
-        // Reasons are only needed briefly after a request reaches a terminal
-        // state; keep them for a minute so late FFI calls can still be told why.
+        // 请求进入终止状态后，原因只需短暂保留；保留一分钟，
+        // 以便迟到的 FFI 调用仍能获知原因。
         let stale: Vec<String> = inner
             .reasons
             .iter()
@@ -72,7 +72,7 @@ pub async fn janitor(inner: Arc<crate::handle::Inner>) {
             inner.reasons.remove(&id);
         }
 
-        // Safety net for ids that leaked due to an interrupted request.
+        // 针对因请求中断而泄漏的 id 的安全网。
         let leaked: Vec<String> = inner
             .ids
             .iter()

@@ -1,28 +1,28 @@
-//! Lease signalling between the C side and the waiting HTTP handler.
+//! C 侧与等待中的 HTTP 处理器之间的租约信号通知。
 //!
-//! The handler races `rx`, the total timeout and the lease deadline. Instead of
-//! a bare `Notify`, a `watch` channel is used: it keeps the latest state, so a
-//! deadline (or an early "consumed" notification) written by `poll` /
-//! `get_body` is never lost, even if the handler subscribes afterwards.
+//! 处理器会在 `rx`、总超时和租约截止时间之间进行竞速。这里没有使用裸 `Notify`，
+//! 而是使用 `watch` 通道：它会保留最新状态，因此由 `poll` / `get_body`
+//! 写入的截止时间（或提前发出的 "consumed" 通知）永远不会丢失，
+//! 即使处理器随后才订阅。
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use tokio::sync::watch;
 
-/// Lease state published by the C-facing side.
+/// 由 C 侧发布的租约状态。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LeaseState {
-    /// Request is queued, no lease exists yet.
+    /// 请求已入队，尚未存在租约。
     Pending,
-    /// Lease was created at `poll`; the handler must abandon the request at the
-    /// deadline if nothing else happens first.
+    /// 租约在 `poll` 时创建；如果没有其他情况先发生，
+    /// 处理器必须在截止时间放弃该请求。
     Deadline(Instant),
-    /// Lease was consumed by `get_body`, so only the total timeout remains.
+    /// 租约已被 `get_body` 消耗，因此只剩下总超时限制。
     Consumed,
 }
 
-/// Shared handle used by `poll`, `get_body` and `discard`.
+/// 由 `poll`、`get_body` 和 `discard` 使用的共享句柄。
 pub struct LeaseSignal {
     tx: watch::Sender<LeaseState>,
 }
@@ -46,8 +46,8 @@ impl LeaseSignal {
     }
 }
 
-/// Resolve when the lease expires. Once the lease has been consumed this future
-/// never resolves (the request is then bounded by the total timeout only).
+/// 在租约到期时完成。一旦租约被消耗，该 future 将永远不会完成
+/// （此时请求仅受总超时限制）。
 pub async fn wait_expiry(mut rx: watch::Receiver<LeaseState>) {
     loop {
         let state = *rx.borrow_and_update();

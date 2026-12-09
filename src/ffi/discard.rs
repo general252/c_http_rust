@@ -1,4 +1,4 @@
-//! `chttp_discard_request`: give up a leased request, the handler answers 503.
+//! `chttp_discard_request`：放弃已建立租约的请求，处理器回复 503。
 
 use std::os::raw::c_char;
 
@@ -30,11 +30,11 @@ pub unsafe fn discard(
     let removed = inner.leases.remove(id);
     let entry = match removed {
         Some((_, entry)) => entry,
-        // Already consumed by get_body, already replied, expired or unknown.
+        // 已被 `get_body` 消费、已回复、已过期或未知。
         None => return super::not_found(&inner, id, out_notfound_reason),
     };
 
-    // Stop the lease timer and wake the handler with "abandoned".
+    // 停止租约定时器，并以 `abandoned` 唤醒处理器。
     entry.signal.set_consumed();
     inner.record_reason(id, Reason::Consumed);
     if let Some((_, pending)) = inner.pending.remove(id) {

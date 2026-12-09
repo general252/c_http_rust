@@ -1,5 +1,5 @@
-//! Parsing and validation of the reply JSON accepted by `chttp_send_reply`
-//! (DESIGN §8.2).
+//! 对 `chttp_send_reply` 接受的回复 JSON 进行解析和校验
+//! （参见 DESIGN §8.2）。
 
 use base64::Engine;
 use bytes::Bytes;
@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 
 use crate::ffi::config_json::Config;
 
-/// A validated reply, already copied out of the caller's JSON string.
+/// 已验证的回复，其内容已从调用方的 JSON 字符串中复制出来。
 pub struct ReplyData {
     pub status: StatusCode,
     pub headers: Vec<(HeaderName, HeaderValue)>,
@@ -18,8 +18,8 @@ pub struct ReplyData {
 
 const DEFAULT_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 
-/// Parse and validate `reply_json`. Every error is an `INVALID_ARG` for the
-/// caller; a human readable reason is returned for logging.
+/// 解析并校验 `reply_json`。所有错误对调用方而言都是 `INVALID_ARG`；
+/// 同时返回人类可读的原因以供日志记录。
 pub fn parse(text: &str, cfg: &Config) -> Result<ReplyData, String> {
     if text.len() > cfg.reply_json_limit() {
         return Err(format!(
@@ -40,7 +40,7 @@ pub fn parse(text: &str, cfg: &Config) -> Result<ReplyData, String> {
     let status = parse_status(obj)?;
     let (mut headers, has_content_type) = parse_headers(obj, cfg.max_header_bytes)?;
 
-    // 204 / 304 must not carry an entity; the body field is ignored entirely.
+    // 204 / 304 不得携带实体；`body` 字段会被完全忽略。
     let body = if status == StatusCode::NO_CONTENT || status == StatusCode::NOT_MODIFIED {
         Bytes::new()
     } else {
@@ -76,7 +76,7 @@ fn parse_status(obj: &Map<String, Value>) -> Result<StatusCode, String> {
         Some(_) => return Err("status must be a JSON integer".to_string()),
     };
 
-    // `0` is an alias for 200. 1xx statuses are rejected as per spec.
+    // `0` 是 200 的别名。按照规范拒绝 1xx 状态码。
     let code = if code == 0 { 200 } else { code };
     if !(200..=599).contains(&code) {
         return Err(format!("status {code} is out of range 200..=599"));
@@ -84,7 +84,7 @@ fn parse_status(obj: &Map<String, Value>) -> Result<StatusCode, String> {
     StatusCode::from_u16(code as u16).map_err(|_| format!("status {code} is invalid"))
 }
 
-/// Returns the header list plus whether a `content-type` header was supplied.
+/// 返回头列表以及是否提供了 `content-type` 头。
 fn parse_headers(
     obj: &Map<String, Value>,
     max_header_bytes: usize,
@@ -107,7 +107,7 @@ fn parse_headers(
             .map_err(|_| format!("header name {name:?} is invalid"))?;
         let normalized = header_name.as_str().to_string();
 
-        // Hop-by-hop headers are owned by the library.
+        // 逐跳（hop-by-hop）头由库管理。
         if matches!(
             normalized.as_str(),
             "content-length" | "transfer-encoding" | "connection"
@@ -134,7 +134,7 @@ fn parse_headers(
             _ => return Err(format!("header {name:?} must be a string or string array")),
         };
 
-        // An empty array explicitly suppresses the header.
+        // 空数组会显式抑制该头。
         if values.is_empty() {
             continue;
         }
@@ -226,7 +226,7 @@ mod tests {
         .unwrap();
         assert_eq!(r.status, StatusCode::CREATED);
         assert_eq!(r.body, Bytes::from_static(b"hi"));
-        // two set-cookie values + x-trace + the default content-type
+        // 两个 set-cookie 值 + x-trace + 默认的 content-type
         assert_eq!(r.headers.len(), 4);
         assert!(r.headers.iter().any(|(n, _)| n.as_str() == "content-type"));
     }

@@ -1,4 +1,4 @@
-//! `chttp_init`, `chttp_free` and `chttp_local_addr`.
+//! `chttp_init`、`chttp_free` 和 `chttp_local_addr`。
 
 use std::net::SocketAddr;
 use std::os::raw::c_char;
@@ -19,11 +19,11 @@ use crate::queue;
 use crate::server;
 use crate::server::route::Routes;
 
-/// Process-wide logging is initialized exactly once, with the filter of the
-/// first successfully created instance.
+/// 进程级日志只初始化一次，使用第一个成功创建的实例的
+/// 过滤器。
 static LOG_INIT: OnceLock<()> = OnceLock::new();
 
-/// Create a library instance. See DESIGN §4.1.
+/// 创建库实例。见 DESIGN §4.1。
 pub unsafe fn init(config_json_ptr: *const c_char, out_handle: *mut *mut chttp_handle) -> i32 {
     if out_handle.is_null() {
         return CHTTP_ERR_INVALID_ARG;
@@ -47,8 +47,8 @@ pub unsafe fn init(config_json_ptr: *const c_char, out_handle: *mut *mut chttp_h
         Err(_) => return CHTTP_ERR_INVALID_ARG,
     };
 
-    // `bind` happens synchronously so the caller knows the port as soon as
-    // `init` returns; port 0 lets the OS pick one.
+    // `bind` 同步执行，这样调用方在 `init` 返回时即可知道端口；
+    // 端口 0 表示让操作系统自行选择。
     let std_listener = match std::net::TcpListener::bind(addr) {
         Ok(listener) => listener,
         Err(error) => {
@@ -142,7 +142,7 @@ pub unsafe fn init(config_json_ptr: *const c_char, out_handle: *mut *mut chttp_h
     crate::error::CHTTP_OK
 }
 
-/// Shut the instance down and release every resource. `NULL` is a no-op.
+/// 关闭实例并释放所有资源。`NULL` 是空操作。
 pub unsafe fn free(handle: *mut chttp_handle) {
     if handle.is_null() {
         return;
@@ -150,18 +150,18 @@ pub unsafe fn free(handle: *mut chttp_handle) {
     let boxed = unsafe { Box::from_raw(handle) };
     let inner = boxed.inner.clone();
 
-    // Set the flag before taking the write gate: a blocked `poll` observes it
-    // within 50 ms and releases its read lock.
+    // 在获取写锁之前先设置标志：被阻塞的 `poll` 会在 50 ms 内观察到它，
+    // 并释放其读锁。
     inner.begin_closing();
 
     {
         let _write_guard = inner.gate.write();
 
-        // 1. Stop the accept loop and wake every waiting handler.
+        // 1. 停止接收循环并唤醒所有等待中的处理器。
         let _ = inner.shutdown_tx.send(true);
 
-        // 2. Requests still in the queue have a registered pending entry; make
-        //    their handlers answer 503 shutting_down.
+        // 2. 仍在队列中的请求已有注册的 `pending` 条目；让
+        //    它们的处理器回复 503 `shutting_down`。
         while let Ok(item) = inner.queue_rx.try_recv() {
             if let Some((_, pending)) = inner.pending.remove(&item.id) {
                 pending.send(ReplyMsg::ShuttingDown);
@@ -171,8 +171,8 @@ pub unsafe fn free(handle: *mut chttp_handle) {
             inner.record_reason(&item.id, crate::error::Reason::Finalized);
         }
 
-        // 3. Wait (bounded) until in-flight responses have been written, i.e.
-        //    every `max_inflight` permit has been returned.
+        // 3. 等待（有界）直到在途响应写入完成，即
+        //    所有 `max_inflight` 许可都已归还。
         if let Some(runtime) = inner.rt.lock().take() {
             let timeout = inner.config.shutdown_timeout();
             runtime.block_on(async {
@@ -185,7 +185,7 @@ pub unsafe fn free(handle: *mut chttp_handle) {
                 }
             });
 
-            // 4. Anything still waiting gets a best-effort 503.
+            // 4. 所有仍在等待的请求都会尽力给出 503 响应。
             let remaining: Vec<String> = inner
                 .pending
                 .iter()
@@ -199,7 +199,7 @@ pub unsafe fn free(handle: *mut chttp_handle) {
                 inner.ids.remove(&id);
             }
 
-            // 5. Tear the runtime down.
+            // 5. 关闭运行时。
             runtime.shutdown_timeout(Duration::from_millis(200));
         }
     }
@@ -208,7 +208,7 @@ pub unsafe fn free(handle: *mut chttp_handle) {
     tracing::info!("chttp instance stopped");
 }
 
-/// Copy the actual listening address into the caller buffer.
+/// 将实际监听地址复制到调用方缓冲区。
 pub unsafe fn local_addr(handle: *mut chttp_handle, buf: *mut c_char, buf_len: usize) -> i32 {
     if handle.is_null() {
         return CHTTP_ERR_INVALID_ARG;

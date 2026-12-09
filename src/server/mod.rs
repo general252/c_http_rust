@@ -1,5 +1,5 @@
-//! HTTP server plumbing: accept loop, per-connection recording stream and the
-//! hyper service adapter that feeds the axum handler.
+//! HTTP 服务器基础设施：accept 循环、每个连接的记录流，
+//! 以及向 axum handler 提供请求数据的 hyper 服务适配器。
 
 pub mod handler;
 pub mod head;
@@ -31,12 +31,12 @@ use tower::ServiceExt;
 use crate::handle::Inner;
 use head::{HeadRecorder, RawHead};
 
-/// Client address, inserted into the request extensions.
+/// 客户端地址，插入到请求 extensions 中。
 #[derive(Clone, Copy)]
 pub struct PeerAddr(pub SocketAddr);
 
-/// Deadline for writing the response of the current request. hyper owns the
-/// write side, so the deadline is published here and enforced by `TeeStream`.
+/// 当前请求响应的写入截止时间。写入端由 hyper 持有，
+/// 因此在此发布截止时间，并由 `TeeStream` 强制执行。
 #[derive(Clone)]
 pub struct WriteDeadline(pub Arc<parking_lot::Mutex<Option<std::time::Instant>>>);
 
@@ -61,7 +61,7 @@ impl WriteDeadline {
     }
 }
 
-/// Resolve once the library starts shutting down.
+/// 当库开始关闭时完成（resolve）。
 pub(crate) async fn wait_shutdown(rx: &mut watch::Receiver<bool>) {
     if *rx.borrow_and_update() {
         return;
@@ -78,7 +78,7 @@ pub(crate) async fn wait_shutdown(rx: &mut watch::Receiver<bool>) {
     }
 }
 
-/// Accept connections until shutdown, spawning one task per connection.
+/// 接受连接直到关闭，每个连接生成一个任务。
 pub async fn accept_loop(inner: Arc<Inner>, listener: TcpListener, router: Router) {
     let mut shutdown = inner.shutdown_tx.subscribe();
     loop {
@@ -118,8 +118,8 @@ fn spawn_connection(inner: Arc<Inner>, router: Router, socket: TcpStream, peer: 
     };
 
     let mut builder = http1::Builder::new();
-    // Keep hyper's own limit close to ours so oversized heads are rejected with
-    // 431 before they can exhaust memory.
+    // 让 hyper 自身的限制与我们的限制接近，这样过大的请求头会在耗尽内存之前
+    // 被以 431 拒绝。
     builder.max_buf_size(inner.config.max_header_bytes.saturating_add(8192).max(8192));
     builder.header_read_timeout(Some(Duration::from_millis(
         inner.config.request_timeout_ms.max(1000),
@@ -133,8 +133,8 @@ fn spawn_connection(inner: Arc<Inner>, router: Router, socket: TcpStream, peer: 
     });
 }
 
-/// Service adapter: attaches the raw head and peer address, converts the body
-/// type for axum and re-arms the head recorder for keep-alive connections.
+/// 服务适配器：附加原始请求头和对端地址，为 axum 转换 body 类型，
+/// 并为 keep-alive 连接重新启用请求头记录器。
 #[derive(Clone)]
 struct ConnService {
     router: Router,
@@ -161,8 +161,8 @@ impl hyper::service::Service<Request<Incoming>> for ConnService {
         let recorder = self.recorder.clone();
 
         Box::pin(async move {
-            // A panic inside the handler must not take the connection or the
-            // runtime down silently; answer 500 internal instead.
+            // handler 内部的 panic 不应让连接或运行时静默崩溃；
+            // 改为返回 500 internal 响应。
             let response = match AssertUnwindSafe(router.oneshot(req)).catch_unwind().await {
                 Ok(Ok(response)) => response,
                 Ok(Err(never)) => match never {},
@@ -177,8 +177,8 @@ impl hyper::service::Service<Request<Incoming>> for ConnService {
     }
 }
 
-/// TCP stream wrapper that records bytes read while a request head is expected
-/// and enforces the response write deadline.
+/// TCP 流包装器，在预期请求头时记录读取到的字节，
+/// 并强制执行响应写入截止时间。
 struct TeeStream {
     inner: TcpStream,
     recorder: Arc<HeadRecorder>,
@@ -211,7 +211,7 @@ impl AsyncWrite for TeeStream {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        // The response write is bounded by the same deadline as the request.
+        // 响应写入受与请求相同的截止时间约束。
         if this.write_deadline.expired() {
             tracing::warn!("response write deadline exceeded, closing the connection");
             return Poll::Ready(Err(io::Error::new(

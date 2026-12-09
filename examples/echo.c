@@ -1,23 +1,23 @@
 /*
- * echo.c — minimal chttp consumer.
+ * echo.c — 最小的 chttp 使用者示例。
  *
- * Usage: echo [port] [max_requests]
- *   port          listen port (default 8080, 0 lets the OS choose)
- *   max_requests  stop after N requests (0 = run until Ctrl+C)
+ * 用法：echo [port] [max_requests]
+ *   port          监听端口（默认 8080，0 表示由操作系统选择）
+ *   max_requests  处理 N 个请求后停止（0 = 一直运行直到 Ctrl+C）
  *
- * The tunnel server is written directly into the config literal in main();
- * remove the tunnel_server field there to disable the outbound tunnel.
+ * 隧道服务器直接写在 main() 中的配置字面量里；
+ * 删除其中的 tunnel_server 字段即可禁用出站隧道。
  *
- * Build (make):
+ * 构建（make）：
  *   make -C examples            # or: make -C examples run REQUESTS=1
- * Build (MSVC):
+ * 构建（MSVC）：
  *   cl /nologo /W3 /I. examples\echo.c target\release\chttp.dll.lib
- * Build (gcc / MinGW):
+ * 构建（gcc / MinGW）：
  *   gcc -I. examples/echo.c -Ltarget/release -lchttp -o echo.exe
  */
 
 #ifdef _MSC_VER
-/* localtime() is safe here (single-threaded example); silence MSVC C4996. */
+/* localtime() 在这里是安全的（单线程示例）；用于消除 MSVC C4996 警告。 */
 #  define _CRT_SECURE_NO_WARNINGS
 #endif
 
@@ -86,7 +86,7 @@ int main(int argc, char **argv)
             break;
         }
 
-        /* Metadata: probe for the size, then fetch it. */
+        /* 元数据：先探测所需大小，再获取内容。 */
         size_t need = 0;
         rc = chttp_get_meta(h, id, NULL, 0, &need, NULL);
         if (rc != CHTTP_ERR_BUFFER_TOO_SMALL) {
@@ -109,7 +109,7 @@ int main(int argc, char **argv)
             continue;
         }
 
-        /* Body: length is already known from poll, no probe needed. */
+        /* 请求体：长度已从 poll 中得知，无需探测。 */
         uint8_t *body = (uint8_t *)malloc(body_len ? (size_t)body_len : 1);
         if (body == NULL) {
             free(meta);
@@ -132,8 +132,8 @@ int main(int argc, char **argv)
         }
         fflush(stdout);
 
-        /* Reply with a text body that carries the current local time.
-           `{}` would be a 200 with an empty body. */
+        /* 回复一个携带当前本地时间的文本请求体。
+           `{}` 会返回 200，但请求体为空。 */
         char reply_json[512];
         time_t now = time(NULL);
         struct tm *tmv = localtime(&now);

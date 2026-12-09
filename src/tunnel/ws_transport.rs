@@ -1,8 +1,8 @@
-//! Bridges a WebSocket message stream to the byte-stream interface yamux needs.
+//! 将 WebSocket 消息流桥接为 yamux 所需的字节流接口。
 //!
-//! A dedicated pump task owns the `WebSocketStream`: it turns Binary frames
-//! into bytes for [`ChannelRead`], bytes from [`ChannelWrite`] into Binary
-//! frames, and answers Ping/Pong/Close without racing other writers.
+//! 一个专门的 pump 任务持有 `WebSocketStream`：它将 Binary 帧转换为
+//! 供 [`ChannelRead`] 使用的字节，将 [`ChannelWrite`] 的字节转换为 Binary 帧，
+//! 并在不与其他写入方竞争的情况下响应 Ping/Pong/Close。
 
 use std::io;
 use std::pin::Pin;
@@ -22,20 +22,20 @@ const CHANNEL_DEPTH: usize = 64;
 
 type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-/// Byte reader fed by incoming WebSocket Binary frames.
+/// 由传入的 WebSocket Binary 帧供给数据的字节读取器。
 pub struct ChannelRead {
     rx: mpsc::Receiver<Bytes>,
     current: Bytes,
 }
 
-/// Byte writer whose writes become WebSocket Binary frames.
+/// 字节写入器，其写入的数据会变成 WebSocket Binary 帧。
 pub struct ChannelWrite {
     tx: mpsc::Sender<Bytes>,
     pending: Vec<u8>,
     frame_max: usize,
 }
 
-/// Spawn the WebSocket pump and return the two halves handed to yamux.
+/// 启动 WebSocket pump，并返回交给 yamux 的两个半端。
 pub fn spawn_pump(
     ws: WsStream,
     frame_max: usize,

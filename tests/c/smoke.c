@@ -1,13 +1,13 @@
 /*
- * smoke.c — C contract test for chttp.
+ * smoke.c — chttp 的 C 契约测试。
  *
- * Starts a real instance, sends one HTTP request from a background thread,
- * completes poll -> get_meta -> get_body -> send_reply through the public ABI
- * and verifies the response and the error paths.
+ * 启动一个真实实例，从后台线程发送一个 HTTP 请求，
+ * 通过公共 ABI 完成 poll -> get_meta -> get_body -> send_reply 流程，
+ * 并验证响应及各条错误路径。
  *
- * Build (MSVC):
+ * 构建（MSVC）：
  *   cl /nologo /W3 /I. tests\c\smoke.c target\release\chttp.dll.lib
- * Build (gcc / MinGW):
+ * 构建（gcc / MinGW）：
  *   gcc -I. tests/c/smoke.c -Ltarget/release -lchttp -o smoke.exe
  */
 
@@ -129,7 +129,7 @@ int main(void)
     }
 #endif
 
-    /* ---- init (full config) ---- */
+    /* ---- 初始化（完整配置） ---- */
     rc = chttp_init("{\"listen_addr\":\"127.0.0.1:0\","
                     "\"log_filter\":\"warn\","
                     "\"worker_threads\":2,"
@@ -147,7 +147,7 @@ int main(void)
         return fail("chttp_init", rc);
     }
 
-    /* ---- invalid configuration must not create an instance ---- */
+    /* ---- 无效配置不得创建实例 ---- */
     {
         chttp_handle_t *bad = (chttp_handle_t *)0x1;
         rc = chttp_init("{\"worker_threads\":1}", &bad);
@@ -157,7 +157,7 @@ int main(void)
         }
     }
 
-    /* ---- local address ---- */
+    /* ---- 本地地址 ---- */
     memset(addr, 0, sizeof addr);
     rc = chttp_local_addr(h, addr, sizeof addr);
     if (rc != CHTTP_OK) {
@@ -176,7 +176,7 @@ int main(void)
     }
     printf("listening on %s\n", addr);
 
-    /* ---- too-small id buffer is rejected without consuming a request ---- */
+    /* ---- 过小的 id 缓冲区应被拒绝，且不得消耗请求 ---- */
     {
         char tiny[8];
         uint64_t zero = 0;
@@ -187,7 +187,7 @@ int main(void)
         }
     }
 
-    /* ---- normal round trip ---- */
+    /* ---- 正常往返流程 ---- */
     if (thread_create(&client, client_thread, NULL) == 0) {
         chttp_free(h);
         return fail("create client thread", 0);
@@ -203,7 +203,7 @@ int main(void)
         return fail("unexpected body length", (int32_t)body_len);
     }
 
-    /* Probe mode reports the required size and keeps the lease. */
+    /* 探测模式会报告所需大小，并保留 lease。 */
     rc = chttp_get_meta(h, id, NULL, 0, &need, NULL);
     if (rc != CHTTP_ERR_BUFFER_TOO_SMALL || need == 0) {
         chttp_free(h);
@@ -233,7 +233,7 @@ int main(void)
         return fail("meta content", 0);
     }
 
-    /* Empty body: probe and real read are the same and consume the lease. */
+    /* 空请求体：探测与真实读取效果相同，都会消耗 lease。 */
     rc = chttp_get_body(h, id, NULL, 0, &body_read, &reason);
     if (rc != CHTTP_OK || body_read != 0) {
         free(meta);
@@ -241,7 +241,7 @@ int main(void)
         return fail("chttp_get_body(empty)", rc);
     }
 
-    /* The lease is consumed now. */
+    /* 此时 lease 已被消耗。 */
     rc = chttp_get_body(h, id, NULL, 0, &body_read, &reason);
     if (rc != CHTTP_ERR_NOT_FOUND || reason != CHTTP_NF_CONSUMED) {
         free(meta);
@@ -249,7 +249,7 @@ int main(void)
         return fail("chttp_get_body(second read)", rc);
     }
 
-    /* Reply with a text body. */
+    /* 回复一个文本请求体。 */
     reason = 0;
     rc = chttp_send_reply(h, id,
                           "{\"status\":200,"
@@ -262,7 +262,7 @@ int main(void)
         return fail("chttp_send_reply", rc);
     }
 
-    /* Duplicate reply is a normal NOT_FOUND. */
+    /* 重复回复属于正常的 NOT_FOUND。 */
     rc = chttp_send_reply(h, id, "{}", &reason);
     if (rc != CHTTP_ERR_NOT_FOUND || reason != CHTTP_NF_FINALIZED) {
         free(meta);
@@ -270,8 +270,8 @@ int main(void)
         return fail("chttp_send_reply(duplicate)", rc);
     }
 
-    /* Invalid reply JSON is rejected (three times terminate the request, but the
-       request is already finalized here, so this is NOT_FOUND instead). */
+    /* 无效的回复 JSON 会被拒绝（三次无效回复会终止请求，但此处请求已经
+       终结，因此返回的是 NOT_FOUND）。 */
     rc = chttp_send_reply(h, id, "not json", &reason);
     if (rc != CHTTP_ERR_NOT_FOUND) {
         free(meta);
@@ -288,7 +288,7 @@ int main(void)
         return fail("HTTP response", 0);
     }
 
-    /* Unknown id -> NOT_FOUND / NOT_POLLED. */
+    /* 未知 id -> NOT_FOUND / NOT_POLLED。 */
     rc = chttp_discard_request(h, "does-not-exist", &reason);
     if (rc != CHTTP_ERR_NOT_FOUND || reason != CHTTP_NF_NOT_POLLED) {
         free(meta);

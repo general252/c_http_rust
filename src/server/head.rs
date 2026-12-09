@@ -1,25 +1,25 @@
-//! Raw HTTP head capture.
+//! 原始 HTTP 请求头捕获。
 //!
-//! hyper does not expose the original header bytes (names are lower-cased and
-//! normalized), so every accepted connection is wrapped in a small recording
-//! stream. The first `\r\n\r\n` terminated block read from the socket is kept
-//! verbatim and later used for the `raw` layer of `get_meta`.
+//! hyper 不会暴露原始的 header 字节（名称会被小写化并规范化），
+//! 因此每个接受的连接都被包装在一个小型记录流中。从 socket 读取到的
+//! 第一个以 `\r\n\r\n` 结尾的块会被逐字保留，
+//! 之后用于 `get_meta` 的 `raw` 层。
 //!
-//! Recording is only active while a head is expected; body bytes are ignored
-//! (they belong to the previous request) and the recorder is re-armed when the
-//! service future for the previous request completes.
+//! 只有在预期请求头时记录才处于激活状态；body 字节会被忽略
+//! （它们属于上一个请求），并且当上一个请求的服务 future 完成时，
+//! 记录器会重新启用。
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
 
-/// Raw request head bytes, inserted into the request extensions by the
-/// connection service.
+/// 原始请求头字节，由连接服务插入到
+/// 请求 extensions 中。
 #[derive(Clone)]
 pub struct RawHead(pub Vec<u8>);
 
-/// Verbatim pieces of a request head.
+/// 请求头逐字保留的各个部分。
 pub struct HeadParts {
     pub request_line: String,
     pub method: String,
@@ -31,8 +31,8 @@ pub struct HeadParts {
 struct RecState {
     buf: Vec<u8>,
     heads: VecDeque<Vec<u8>>,
-    /// `true` while the next request head is expected; `false` while the body
-    /// of the current request is being read.
+    /// 预期下一个请求头时为 `true`；
+    /// 正在读取当前请求 body 时为 `false`。
     recording: bool,
 }
 
@@ -53,7 +53,7 @@ impl HeadRecorder {
         })
     }
 
-    /// Record bytes read from the socket (called from `TeeStream`).
+    /// 记录从 socket 读取的字节（由 `TeeStream` 调用）。
     pub fn push(&self, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
@@ -67,15 +67,15 @@ impl HeadRecorder {
         if let Some(position) = find_terminator(&state.buf) {
             let head: Vec<u8> = state.buf.drain(..position + 4).collect();
             state.heads.push_back(head);
-            // Everything after the head belongs to the body; stop recording
-            // until the handler is done with this request.
+            // 请求头之后的所有内容都属于 body；停止记录，
+            // 直到 handler 完成当前请求。
             state.buf.clear();
             state.recording = false;
             return;
         }
 
-        // A head that never terminates would grow without bound. hyper enforces
-        // its own header limit and answers 431; here we simply stop recording.
+        // 永不结束的请求头会无限制增长。hyper 会执行自身的 header 限制并返回 431；
+        // 这里只需停止记录。
         if state.buf.len() > self.limit {
             tracing::warn!(
                 limit = self.limit,
@@ -86,12 +86,12 @@ impl HeadRecorder {
         }
     }
 
-    /// Pop the head belonging to the request that is about to be served.
+    /// 取出属于即将被服务的请求的请求头。
     pub fn take_head(&self) -> Option<Vec<u8>> {
         self.state.lock().heads.pop_front()
     }
 
-    /// Re-arm for the next request on the same (keep-alive) connection.
+    /// 为同一（keep-alive）连接上的下一个请求重新启用记录。
     pub fn arm(&self) {
         let mut state = self.state.lock();
         state.recording = true;
@@ -103,7 +103,7 @@ fn find_terminator(bytes: &[u8]) -> Option<usize> {
     bytes.windows(4).position(|window| window == b"\r\n\r\n")
 }
 
-/// Split a captured head into its request line and header lines.
+/// 将捕获的请求头拆分为请求行和 header 行。
 pub fn parse_head(head: &[u8]) -> Option<HeadParts> {
     let text = String::from_utf8_lossy(head);
     let mut lines = text.split("\r\n");

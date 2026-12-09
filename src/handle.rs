@@ -1,9 +1,9 @@
-//! Opaque handle and all shared runtime state.
+//! 不透明的 `handle` 及所有共享运行时状态。
 //!
-//! `Inner` is kept behind an `Arc`; every exported function enters through a
-//! read gate while `chttp_free` takes the write gate after setting the closing
-//! flag. Setting the flag first is what lets a blocked `poll` wake up and
-//! release its read lock within 50 ms, avoiding a deadlock with `free`.
+//! `Inner` 保存在 `Arc` 之后；每个导出函数都会通过读门进入，
+//! 而 `chttp_free` 会在设置关闭标志后获取写门。
+//! 先设置标志才能让被阻塞的 `poll` 唤醒并在 50 ms 内释放读锁，
+//! 从而避免与 `free` 死锁。
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,38 +22,38 @@ use crate::pending::PendingEntry;
 use crate::queue::QueuedRequest;
 use crate::server::route::Routes;
 
-/// Why an id is no longer known, kept briefly for `out_notfound_reason`.
+/// id 不再被识别的原因，会短暂保留以供 `out_notfound_reason` 使用。
 pub struct ReasonRecord {
     pub reason: Reason,
     pub at: Instant,
 }
 
-/// All state shared by the FFI entry points and the HTTP server.
+/// 由 FFI 入口点和 HTTP 服务器共享的所有状态。
 pub struct Inner {
     pub config: Config,
-    /// Textual local address, used by `chttp_local_addr`.
+    /// 文本形式的本地地址，供 `chttp_local_addr` 使用。
     pub local_addr: String,
     pub routes: Routes,
     pub queue_tx: Sender<QueuedRequest>,
     pub queue_rx: Receiver<QueuedRequest>,
-    /// id -> lease, from a successful poll until the body is read / dropped.
+    /// id -> 租约，从 `poll` 成功直到 `body` 被读取/丢弃。
     pub leases: DashMap<String, LeaseEntry>,
-    /// id -> waiting handler, from handler registration until the reply.
+    /// id -> 等待中的处理器，从处理器注册直到回复为止。
     pub pending: DashMap<String, PendingEntry>,
-    /// In-flight id set used to keep normalized ids unique.
+    /// 在途 id 集合，用于保证规范化 id 的唯一性。
     pub ids: DashMap<String, Instant>,
-    /// Short-lived terminal state, for precise NOT_FOUND reasons.
+    /// 短寿命的终止状态，用于提供精确的 `NOT_FOUND` 原因。
     pub reasons: DashMap<String, ReasonRecord>,
-    /// `max_inflight` back-pressure; a permit lives until the response body has
-    /// been written (or the connection closed).
+    /// `max_inflight` 背压；许可会一直持有，直到响应 `body` 写入完毕
+    /// （或连接已关闭）。
     pub sem: Arc<Semaphore>,
     pub(crate) closing: AtomicBool,
-    /// Read gate for every FFI call, write gate for `free`.
+    /// 每次 FFI 调用的读门，`free` 的写门。
     pub gate: RwLock<()>,
-    /// Broadcast: `true` starts the shutdown sequence for accept loop and
-    /// handlers.
+    /// 广播：`true` 会为 accept 循环和处理器
+    /// 启动关闭序列。
     pub shutdown_tx: watch::Sender<bool>,
-    /// The tokio runtime, taken out by `chttp_free`.
+    /// tokio 运行时，由 `chttp_free` 取出。
     pub rt: Mutex<Option<Runtime>>,
 }
 
@@ -83,7 +83,7 @@ impl Inner {
         });
     }
 
-    /// Reason code to report for an id that is no longer in the lease table.
+    /// 对已不在租约表中的 id 应报告的原因码。
     pub fn not_found_reason(&self, id: &str) -> i32 {
         self.reasons
             .get(id)
@@ -91,8 +91,8 @@ impl Inner {
             .unwrap_or(CHTTP_NF_NOT_POLLED)
     }
 
-    /// Move a request to a terminal state: drop lease and pending entry, keep
-    /// the reason for a short while, release the id for reuse.
+    /// 将请求移至终止状态：丢弃租约和 `pending` 条目，短时间保留原因，
+    /// 释放 id 以供复用。
     pub fn finalize(&self, id: &str, reason: Reason) {
         self.leases.remove(id);
         self.pending.remove(id);
@@ -101,7 +101,7 @@ impl Inner {
     }
 }
 
-/// Opaque handle type exposed to C (`typedef struct chttp_handle`).
+/// 暴露给 C 的不透明 handle 类型（`typedef struct chttp_handle`）。
 #[repr(C)]
 #[allow(non_camel_case_types)]
 pub struct chttp_handle {

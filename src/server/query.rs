@@ -1,8 +1,8 @@
-//! Query string parsing.
+//! Query string 解析。
 //!
-//! Parsed with `form_urlencoded` (keys and values percent-decoded, `+` decoded
-//! as space). Values are always arrays, repeated keys accumulate in first-seen
-//! order and a key without `=` yields `[""]`, matching DESIGN §8.1.
+//! 使用 `form_urlencoded` 解析（键和值都进行百分号解码，`+` 解码
+//! 为空格）。值始终是数组，重复的键按首次出现的顺序累积，
+//! 没有 `=` 的键产生 `[""]`，与 DESIGN §8.1 一致。
 
 use std::collections::HashMap;
 

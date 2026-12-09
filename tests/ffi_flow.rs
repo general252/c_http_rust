@@ -1,8 +1,8 @@
-//! End-to-end tests driving the exported C ABI from Rust with a raw TCP client.
+//! 使用原始 TCP 客户端从 Rust 驱动导出的 C ABI 的端到端测试。
 //!
-//! Each test starts a real listener on port 0, sends a real HTTP request from a
-//! separate thread and completes the poll → get_meta → get_body → reply loop
-//! through the FFI entry points.
+//! 每个测试都会在端口 0 上启动一个真实监听器，从单独的线程发送一个真实的
+//! HTTP 请求，并通过 FFI 入口点完成 poll → get_meta → get_body → reply
+//! 循环。
 
 use std::ffi::CString;
 use std::io::{Read, Write};
@@ -67,7 +67,7 @@ const NF_FINALIZED: i32 = 3;
 const NF_LEASE_EXPIRED: i32 = 4;
 const NF_REQUEST_TIMEOUT: i32 = 5;
 
-/// Owns a library instance and frees it on drop.
+/// 拥有一个库实例，并在 drop 时释放它。
 struct Instance {
     handle: *mut chttp_handle,
     addr: String,
@@ -103,8 +103,8 @@ impl Instance {
         }
     }
 
-    /// Send a raw HTTP request on a background thread, returning the full
-    /// response once the connection is closed.
+    /// 在后台线程上发送原始 HTTP 请求，并在连接关闭后返回完整的
+    /// 响应。
     fn request_raw(&self, raw: Vec<u8>) -> thread::JoinHandle<Vec<u8>> {
         let addr = self.addr.clone();
         thread::spawn(move || {
@@ -281,7 +281,7 @@ fn metadata_and_body_roundtrip() {
 
     let (rc, meta_text, reason) = instance.meta(&id);
     assert_eq!(rc, OK, "meta failed reason={reason}");
-    // The JSON returned to C is pretty-printed (indented), not compact.
+    // 返回给 C 的 JSON 是美化打印（带缩进）的，而非紧凑格式。
     assert!(
         meta_text.contains("\n  \""),
         "meta is not formatted: {meta_text}"
@@ -303,7 +303,7 @@ fn metadata_and_body_roundtrip() {
     assert_eq!(meta["parsed"]["headers"]["x-custom-case"][0], "Value");
     assert!(meta["parsed"]["peer_addr"].as_str().unwrap().contains(':'));
 
-    // Raw layer preserves case, order and duplicates.
+    // raw 层会保留大小写、顺序和重复项。
     assert_eq!(
         meta["raw"]["request_line"],
         "POST /users/42/orders?page=2&tag=a&tag=b HTTP/1.1"
@@ -318,7 +318,7 @@ fn metadata_and_body_roundtrip() {
         .collect();
     assert_eq!(dup_positions, vec![dup_positions[0], dup_positions[0] + 1]);
 
-    // Meta is idempotent.
+    // 获取 meta 是幂等的。
     let (rc, meta2, _) = instance.meta(&id);
     assert_eq!(rc, OK);
     assert_eq!(meta, json(&meta2));
@@ -327,7 +327,7 @@ fn metadata_and_body_roundtrip() {
     assert_eq!(rc, OK);
     assert_eq!(body, b"hello world");
 
-    // A second read is rejected.
+    // 第二次读取会被拒绝。
     let (rc, _, reason) = instance.body(&id);
     assert_eq!(rc, ERR_NOT_FOUND);
     assert_eq!(reason, NF_CONSUMED);
@@ -352,7 +352,7 @@ fn poll_times_out_without_requests() {
     let (rc, _, _) = instance.poll(150);
     assert_eq!(rc, ERR_TIMEOUT);
 
-    // Non-blocking poll also times out.
+    // 非阻塞的 poll 同样会超时。
     let (rc, _, _) = instance.poll(0);
     assert_eq!(rc, ERR_TIMEOUT);
 }
@@ -371,7 +371,7 @@ fn reply_without_reading_body() {
     let response = client.join().unwrap();
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
 
-    // Terminal state is reported precisely.
+    // 会准确报告终止状态。
     let (rc, _, reason) = instance.meta(&id);
     assert_eq!(rc, ERR_NOT_FOUND);
     assert_eq!(reason, NF_FINALIZED);
@@ -412,7 +412,7 @@ fn lease_expiry_returns_503() {
 
     let (rc, id, _) = instance.poll(5000);
     assert_eq!(rc, OK);
-    // Never read the body: the lease must expire.
+    // 不读取请求体：lease 必须到期。
     thread::sleep(Duration::from_millis(500));
 
     let response = client.join().unwrap();
@@ -488,7 +488,7 @@ fn base64_body_and_multi_value_headers() {
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
     assert_eq!(head.matches("set-cookie").count(), 2, "{head}");
     assert!(head.to_lowercase().contains("content-length: 4"), "{head}");
-    // The decoded bytes are not valid UTF-8 and must not be transcoded.
+    // 解码后的字节不是有效的 UTF-8，不得进行转码。
     assert_eq!(&response[split + 4..], &[0x00, 0x01, 0x02, 0xff]);
 }
 
@@ -533,7 +533,7 @@ fn malformed_arguments_are_rejected() {
     let mut len = 0usize;
     let mut reason = 0i32;
 
-    // Buffer too small for a request id must not consume a request.
+    // 请求 id 的缓冲区过小不得消耗请求。
     let rc = unsafe {
         chttp_poll_request(
             instance.handle,
@@ -663,7 +663,7 @@ fn concurrent_polling_delivers_each_request_once() {
                     .to_string_lossy()
                     .into_owned();
 
-                // Metadata reads are safe from any thread.
+                // 从任意线程读取元数据都是安全的。
                 let mut need = 0usize;
                 let id_c = CString::new(id.clone()).unwrap();
                 let rc = unsafe {
@@ -745,7 +745,7 @@ fn back_pressure_answers_queue_full() {
 
     thread::sleep(Duration::from_millis(300));
 
-    // The first request is waiting for a reply; the other two were rejected.
+    // 第一个请求正在等待回复；另外两个已被拒绝。
     let (rc, id, _) = instance.poll(3000);
     assert_eq!(rc, OK);
     assert_eq!(instance.reply(&id, "{}").0, OK);
@@ -801,7 +801,7 @@ fn client_disconnect_before_reply_reports_not_found() {
     let (rc, id, _) = instance.poll(3000);
     assert_eq!(rc, OK);
 
-    // The request is already leased; the client goes away before the reply.
+    // 请求已被租出（lease）；客户端在回复之前断开了连接。
     stream.shutdown(Shutdown::Both).ok();
     drop(stream);
     thread::sleep(Duration::from_millis(300));
@@ -823,7 +823,7 @@ fn free_answers_inflight_requests_with_503() {
     let (rc, _id, _) = instance.poll(3000);
     assert_eq!(rc, OK);
 
-    // Shutdown must wake the waiting handler, which answers 503 shutting_down.
+    // 关闭操作必须唤醒等待中的处理器，由其返回 503 shutting_down。
     instance.free_now();
 
     let response = client.join().unwrap();
@@ -831,7 +831,7 @@ fn free_answers_inflight_requests_with_503() {
     assert!(response.contains("shutting_down"), "{response}");
 }
 
-/// Read exactly one HTTP/1.1 response (headers + `content-length` body).
+/// 读取恰好一个 HTTP/1.1 响应（头部 + `content-length` 请求体）。
 fn read_http_response(stream: &mut TcpStream) -> Vec<u8> {
     let mut buf = Vec::new();
     let mut byte = [0u8; 1];
@@ -881,7 +881,7 @@ fn keep_alive_reuses_the_connection_and_records_the_next_head() {
         let meta = json(&meta);
         assert_eq!(meta["parsed"]["path"], expected_path);
         if expected_path == "/second" {
-            // The raw head of the second request must be captured as well.
+            // 第二个请求的 raw 头部也必须被捕获。
             assert_eq!(meta["raw"]["header_lines"][1], "X-Second: 2");
         }
         assert_eq!(instance.reply(&id, r#"{"body":"ok"}"#).0, OK);

@@ -1,11 +1,11 @@
-//! Compilation of `route_patterns` into a matcher and extraction of path
-//! parameters.
+//! 将 `route_patterns` 编译为匹配器，
+//! 并提取路径参数。
 //!
-//! Matching is performed once, before the request is enqueued, on the **raw
-//! (undecoded) path**, so `%2F` never changes segment boundaries. Static
-//! segments win over parameters (matchit semantics); captured values are
-//! percent-decoded afterwards. A miss does not change delivery behaviour: the
-//! request is still enqueued with `matched_route = null`.
+//! 匹配在请求入队之前执行一次，且基于**原始（未解码）路径**，
+//! 因此 `%2F` 永远不会改变路径段的边界。静态段优先于参数
+//! （matchit 语义）；捕获的值随后进行百分号解码。
+//! 未匹配不会改变投递行为：请求仍会入队，
+//! 其中 `matched_route = null`。
 
 pub struct Routes {
     router: matchit::Router<usize>,
@@ -13,7 +13,7 @@ pub struct Routes {
 }
 
 impl Routes {
-    /// Compile all patterns; any syntax error rejects the whole configuration.
+    /// 编译所有模式；任何语法错误都会拒绝整个配置。
     pub fn compile(patterns: Vec<String>) -> Result<Self, String> {
         let mut router = matchit::Router::new();
         for (index, pattern) in patterns.iter().enumerate() {
@@ -24,7 +24,7 @@ impl Routes {
         Ok(Self { router, patterns })
     }
 
-    /// Return the matched pattern text and decoded parameters.
+    /// 返回匹配到的模式文本和解码后的参数。
     pub fn matches(&self, path: &str) -> Option<(String, Vec<(String, String)>)> {
         let matched = self.router.at(path).ok()?;
         let pattern = self.patterns.get(*matched.value)?.clone();
@@ -37,8 +37,8 @@ impl Routes {
     }
 }
 
-/// Percent-decode a path segment without treating `+` as a space. Invalid `%`
-/// sequences keep their literal bytes; non-UTF-8 output is replaced lossily.
+/// 对路径段进行百分号解码，但不将 `+` 视为空格。无效的 `%`
+/// 序列保留其字面字节；非 UTF-8 输出会被有损替换。
 pub fn percent_decode(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());

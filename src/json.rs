@@ -1,12 +1,12 @@
-//! Serialization of the request metadata JSON returned by `chttp_get_meta`
-//! (DESIGN §8.1). The body is deliberately not part of this document; it is
-//! delivered as raw bytes by `chttp_get_body`.
+//! `chttp_get_meta` 返回的请求元数据 JSON 的序列化
+//! （DESIGN §8.1）。`body` 刻意不属于该文档；它由 `chttp_get_body`
+//! 以 `raw` 字节形式交付。
 
 use serde_json::{Map, Value};
 
 use crate::payload::Payload;
 
-/// Build the top-level `{request_id, raw, parsed}` document.
+/// 构建顶层 `{request_id, raw, parsed}` 文档。
 pub fn meta_json(payload: &Payload) -> String {
     let parsed = &payload.parsed;
 
@@ -57,7 +57,7 @@ pub fn meta_json(payload: &Payload) -> String {
         }
     });
 
-    // Pretty-printed (2-space indent) so the JSON handed to C is readable in
-    // logs and debugging tools. Serialization of a `Value` cannot fail.
+    // 采用美化打印（2 空格缩进），使交给 C 的 JSON 在日志和调试工具中可读。
+    // `Value` 的序列化不会失败。
     serde_json::to_string_pretty(&doc).unwrap_or_else(|_| doc.to_string())
 }

@@ -1,4 +1,4 @@
-//! `chttp_get_meta`: idempotent, cached metadata read.
+//! `chttp_get_meta`：幂等的缓存元数据读取。
 
 use std::os::raw::c_char;
 
@@ -33,7 +33,7 @@ pub unsafe fn get_meta(
     let inner = unsafe { &*handle }.inner.clone();
     let _guard = inner.gate.read();
 
-    // `get_meta` is idempotent and never consumes the lease.
+    // `get_meta` 是幂等的，绝不会消费租约。
     let payload = match inner.leases.get(id) {
         Some(entry) => entry.payload.clone(),
         None => return super::not_found(&inner, id, out_notfound_reason),
@@ -42,7 +42,7 @@ pub unsafe fn get_meta(
     let json = payload.meta_json();
     let need = json.len();
 
-    // Probe mode (NULL, 0) and a too-small buffer both report the same need.
+    // 探测模式（NULL, 0）和过小的缓冲区都会报告相同的所需长度。
     if json_buf.is_null() || json_buf_len < need + 1 {
         unsafe { *out_json_len = need };
         return CHTTP_ERR_BUFFER_TOO_SMALL;

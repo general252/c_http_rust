@@ -1,8 +1,8 @@
-//! Outbound WebSocket tunnel carrying yamux streams.
+//! 承载 yamux 流的出站 WebSocket 隧道。
 //!
-//! The public entry point is [`start`], called from `chttp_init` once the HTTP
-//! listener is ready. The whole feature is disabled when `tunnel_server` is
-//! absent or empty.
+//! 公共入口点是 [`start`]，当 HTTP 监听器就绪后
+//! 由 `chttp_init` 调用。当 `tunnel_server` 缺失或为空时，
+//! 整个功能会被禁用。
 
 pub mod connect_line;
 mod forward;
@@ -27,7 +27,7 @@ use ws_transport::{ChannelRead, ChannelWrite};
 
 const HEALTHY_SESSION_MS: u64 = 30_000;
 
-/// Combines the WebSocket reader and writer into one full-duplex byte stream.
+/// 将 WebSocket 读写端组合成一个全双工字节流。
 struct TunnelIo {
     reader: ChannelRead,
     writer: ChannelWrite,
@@ -61,7 +61,7 @@ impl AsyncWrite for TunnelIo {
     }
 }
 
-/// Start the background tunnel task. This is a no-op when disabled.
+/// 启动后台隧道任务。禁用时此操作为空操作。
 pub fn start(inner: Arc<Inner>, handle: Handle) {
     if inner.config.tunnel_server.is_empty() {
         return;
@@ -120,7 +120,7 @@ async fn run(inner: Arc<Inner>) {
     tracing::debug!("outbound tunnel stopped");
 }
 
-/// Run one WebSocket + yamux session. Returns true if the WebSocket connected.
+/// 运行一次 WebSocket + yamux 会话。若 WebSocket 连接成功则返回 true。
 async fn session_once(
     inner: &Arc<Inner>,
     shutdown: &mut watch::Receiver<bool>,
@@ -208,7 +208,7 @@ fn backoff(failures: u32, config: &Config) -> Duration {
         .saturating_mul(1u64 << shift);
     let capped_ms = base_ms.min(config.tunnel_reconnect_max_ms);
 
-    // ±20% jitter, deterministic and dependency-free.
+    // ±20% 抖动，确定性且无外部依赖。
     let jitter_span = capped_ms / 5;
     let tick = ((u64::from(failures) * 2654435761u64) >> 32) % 21;
     let jitter = jitter_span.saturating_mul(tick) / 20;
@@ -251,8 +251,8 @@ mod tests {
             let stream = poll_fn(|cx| connection.poll_new_outbound(cx))
                 .await
                 .unwrap();
-            // The yamux Connection must be polled continuously to drive the
-            // underlying byte stream; Stream handles share state with it.
+            // 必须持续轮询 yamux Connection 以驱动底层字节流；
+            // Stream 句柄与其共享状态。
             tokio::spawn(async move {
                 while let Some(Ok(_)) = poll_fn(|cx| connection.poll_next_inbound(cx)).await {}
             });
