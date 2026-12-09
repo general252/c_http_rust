@@ -54,6 +54,7 @@ $(TARGET): echo.c ../chttp.h
 	$(COPY_DLL)
 
 # `make run REQUESTS=1` serves one request and exits (handy for a quick check).
+# The tunnel server is written in the config literal in echo.c.
 PORT     ?= 8080
 REQUESTS ?= 0
 run: $(TARGET)

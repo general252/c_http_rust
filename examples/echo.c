@@ -5,6 +5,9 @@
  *   port          listen port (default 8080, 0 lets the OS choose)
  *   max_requests  stop after N requests (0 = run until Ctrl+C)
  *
+ * The tunnel server is written directly into the config literal in main();
+ * remove the tunnel_server field there to disable the outbound tunnel.
+ *
  * Build (make):
  *   make -C examples            # or: make -C examples run REQUESTS=1
  * Build (MSVC):
@@ -47,6 +50,7 @@ int main(int argc, char **argv)
     char config[512];
     snprintf(config, sizeof config,
              "{\"listen_addr\":\"127.0.0.1:%d\","
+             "\"tunnel_server\":\"ws://127.0.0.1:9000/yamux\","
              "\"route_patterns\":[\"/echo/{id}\"],"
              "\"queue_capacity\":64,\"max_inflight\":128,"
              "\"request_timeout_ms\":30000,\"lease_timeout_ms\":5000}",

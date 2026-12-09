@@ -14,7 +14,7 @@
 - **数据面**：body 以原始字节直写调用方缓冲区，不经过 JSON/base64 转码；元信息以 JSON 形式输出，含 `raw`（线上原始形态）与 `parsed`（规范化结果）两层。
 - **并发模型**：单进程多实例，每实例独立 runtime、队列、租约表与等待表；C 侧可多线程并发 poll/get/reply。
 
-技术栈（`Cargo.toml`）：`axum 0.8`、`hyper 1`（http1 + server）、`tokio`（multi-thread runtime）、`crossbeam-channel`（有界 MPMC）、`dashmap`（并发表）、`matchit`（路由匹配）、`serde_json`、`base64`、`bytes`、`parking_lot`、`uuid`、`tracing`、`form_urlencoded`、`tower`、`http-body-util`。产物包含 `cdylib` / `staticlib` / `rlib` 三种 crate 类型，必须保持 `panic = "unwind"`。
+技术栈（`Cargo.toml`）：`axum 0.8`、`hyper 1`（http1 + server）、`tokio`（multi-thread runtime）、`tokio-tungstenite`、`tokio-util`(compat)、`yamux`、`futures-util`、`futures-channel`、`crossbeam-channel`（有界 MPMC）、`dashmap`（并发表）、`matchit`（路由匹配）、`serde_json`、`base64`、`bytes`、`parking_lot`、`uuid`、`tracing`、`form_urlencoded`、`tower`、`http-body-util`。产物包含 `cdylib` / `staticlib` / `rlib` 三种 crate 类型，必须保持 `panic = "unwind"`。
 
 ---
 
@@ -42,6 +42,10 @@
 | HTTP 层 | `src/server/ids.rs` | `request_id` 规范化：复用合法 `X-Request-Id`、去重加后缀、UUIDv4 兜底，长度恒 ≤ 63 |
 | HTTP 层 | `src/server/query.rs` | query string 解析：百分号与 `+` 解码，值恒为数组，重复键累积 |
 | HTTP 层 | `src/server/route.rs` | `route_patterns` 编译为 `matchit::Router`、路径参数提取与百分号解码（不把 `+` 当空格） |
+| 隧道层 | `src/tunnel/mod.rs` | 后台启停、退避重连、`yamux::Connection(Mode::Client)` 的 accept 循环与 stream 任务管理 |
+| 隧道层 | `src/tunnel/ws_transport.rs` | WebSocket Binary 帧与 `AsyncRead/AsyncWrite` 字节流互转；Ping/Pong/Close；出站分片 |
+| 隧道层 | `src/tunnel/connect_line.rs` | `CONNECT tcp://host:port\r\n` 首行严格校验 |
+| 隧道层 | `src/tunnel/forward.rs` | 单 stream 的 TCP 建连、port 0 本地路由、余量转发与双向 copy |
 
 ---
 
@@ -263,3 +267,7 @@ handler（Rust）
 | 回复 JSON 如何校验 | `src/reply_json.rs` 的 `parse` |
 | 元信息 JSON 如何生成 | `src/json.rs` + `src/payload.rs` 的 `meta_json` |
 | 错误码与原因码映射 | `src/error.rs` + `src/ffi/mod.rs` 的 `not_found` |
+| 出站隧道如何启动/重连 | `src/tunnel/mod.rs` 的 `start` / `run` / `session_once` |
+| CONNECT 首行如何校验 | `src/tunnel/connect_line.rs` 的 `parse` |
+| port 0 如何路由到本地 HTTP | `src/tunnel/forward.rs` 的 `connect_target` |
+| WebSocket 帧如何变成 yamux 字节流 | `src/tunnel/ws_transport.rs` 的 `spawn_pump` |

@@ -20,7 +20,7 @@
 非目标：
 
 - 请求体流式转发（一律全量缓冲后交付）。
-- WebSocket / SSE / 双向流。
+- HTTP 入站 WebSocket / SSE / 双向流（出站 yamux 隧道见 §15）。
 - TLS 与 HTTP/2（仅明文 HTTP/1.1，接口预留升级空间）。
 - 库内做路由**策略**（分发、404 决策、鉴权、限流）；仅按 `route_patterns` 做纯模式匹配与路径参数提取，未命中模式照常交付（只提供容量与大小上限）。
 
@@ -662,6 +662,15 @@ body 本体**不进入 JSON**：原始字节经 `chttp_get_body` 直写调用方
 | `shutdown_timeout_ms` | integer | 否 | `5000` | `0` = 默认；显式值 > 0 |
 | `max_reply_bytes` | integer | 否 | `8388608`（8 MiB） | `0` = 默认；显式值 > 0，回复 body 解码后上限（§8.2） |
 | `route_patterns` | `array<string>` / string | 否 | `[]` | 推荐数组；string 按 `\n` 拆分；语法与上限见 §4.1 |
+| `tunnel_server` | string | 否 | `""`（关闭） | 非空时开启出站隧道；必须是 `ws://` 且含 host/authority，长度 ≤ 4096；`wss://` 当前版本拒绝 |
+| `tunnel_handshake_timeout_ms` | integer | 否 | `5000` | `0` = 默认；显式值 `1..3,600,000`，覆盖首行读取与目标 TCP 建连 |
+| `tunnel_header_max_bytes` | integer | 否 | `1024` | `0` = 默认；显式值 `1..65536`，CONNECT 首行（含 CRLF）上限 |
+| `tunnel_max_streams` | integer | 否 | `256` | `0` = 默认；显式值 `1..65535`，超限的新 stream 直接 reset |
+| `tunnel_reconnect_initial_ms` | integer | 否 | `500` | `0` = 默认；显式值 `1..60000` |
+| `tunnel_reconnect_max_ms` | integer | 否 | `30000` | `0` = 默认；显式值 `1..3,600,000`，且 ≥ `tunnel_reconnect_initial_ms` |
+| `tunnel_ping_interval_ms` | integer | 否 | `30000` | `0` = 默认；显式值 `1..3,600,000`，连续 2 个周期无入站帧判定失联 |
+| `tunnel_ws_frame_max_bytes` | integer | 否 | `16384` | `0` = 默认；显式值 `1024..1,048,576`，出站 Binary 分片上限 |
+| `tunnel_allow_targets` | `array<string>` / string | 否 | `[]`（放行全部） | 非空时仅放行匹配项；支持 `host`、`host:port`、`host:*`、`[ipv6]:port`、`IPv4/IPv6 CIDR` |
 
 示例（完整配置）：
 
@@ -678,7 +687,9 @@ body 本体**不进入 JSON**：原始字节经 `chttp_get_body` 直写调用方
   "max_header_bytes": 65536,
   "shutdown_timeout_ms": 5000,
   "max_reply_bytes": 1048576,
-  "route_patterns": ["/echo/{id}", "/users/{id}/orders/{order_id}"]
+  "route_patterns": ["/echo/{id}", "/users/{id}/orders/{order_id}"],
+  "tunnel_server": "ws://127.0.0.1:9000/yamux",
+  "tunnel_max_streams": 256
 }
 ```
 
@@ -775,6 +786,11 @@ src/
     route.rs          route_patterns 编译（matchit）与 path_params 提取
     query.rs          query_string 解析（百分号解码、`+`、数组值）
     ids.rs            request_id 规范化与去重
+  tunnel/
+    mod.rs            隧道启停、重连退避、yamux client session 与 accept 循环
+    ws_transport.rs   WebSocket Binary 帧 ↔ 字节流适配器；Ping/Pong/Close
+    connect_line.rs   CONNECT 首行严格解析
+    forward.rs        单 stream 的 TCP 建连、port 0 路由与双向转发
   queue.rs            crossbeam bounded MPMC（try_send / recv_timeout）
   lease.rs            租约表：DashMap<id, LeasedRequest> + CAS 抢占 + TTL 清理 + 回复即删
   lease_signal.rs     LeaseSignal（deadline + Notify），把租约到期事件送给 handler
@@ -784,7 +800,7 @@ src/
   error.rs            错误码映射与日志
 ```
 
-依赖：`axum`、`tokio`(rt-multi-thread, net, sync, time, macros)、`http`、`bytes`、`crossbeam-channel`、`dashmap`、`serde`、`serde_json`、`uuid`、`matchit`、`form_urlencoded`、`base64`、`tracing`、`tracing-subscriber`、`parking_lot`。
+依赖：`axum`、`tokio`(rt-multi-thread, net, sync, time, macros, io-util)、`tokio-tungstenite`(connect, handshake)、`tokio-util`(compat)、`yamux`、`futures-util`、`futures-channel`、`http`、`bytes`、`crossbeam-channel`、`dashmap`、`serde`、`serde_json`、`uuid`、`matchit`、`form_urlencoded`、`base64`、`tracing`、`tracing-subscriber`、`parking_lot`。
 
 关键实现点：
 
@@ -815,6 +831,15 @@ src/
 | `shutdown_timeout_ms` | 5000 | `free` 阻塞上限 |
 | `max_reply_bytes` | 8 MiB | 回复 JSON 中 body 解码/UTF-8 编码后的字节上限，超限 `INVALID_ARG`（计入失败上界）；JSON 文本上限按 `max_reply_bytes * 4/3 + max_header_bytes + 64 KiB` 推导 |
 | `route_patterns` | `[]`（不提取路径参数） | JSON 数组或换行字符串；库内编译，未命中不影响交付；推荐数组写法 |
+| `tunnel_server` | `""`（关闭） | 非空启用出站隧道；仅 `ws://`，远端不可达不影响 `init` |
+| `tunnel_handshake_timeout_ms` | 5000 | 首行读取 + 目标 TCP 建连时限 |
+| `tunnel_header_max_bytes` | 1024 | CONNECT 首行上限 |
+| `tunnel_max_streams` | 256 | 独立信号量，超限 reset 新 stream |
+| `tunnel_reconnect_initial_ms` | 500 | 退避基数 |
+| `tunnel_reconnect_max_ms` | 30000 | 退避上限 |
+| `tunnel_ping_interval_ms` | 30000 | WebSocket Ping 周期 |
+| `tunnel_ws_frame_max_bytes` | 16384 | 出站 Binary 分片上限 |
+| `tunnel_allow_targets` | `[]`（放行全部） | 非空时仅放行匹配的 `host[:port]` 或 CIDR |
 
 **内存最坏估算**：入侧 `max_inflight × max_body_bytes`（`max_inflight` 已覆盖“队列中”与“已交付未回复”两部分）；响应写出期间请求体与回复体并存，保守按 `max_inflight × (max_body_bytes + max_reply_bytes)` 叠加估算。租约项与等待项引用同一份 `Bytes`，不重复计算；body 原始字节直写、无 body 序列化缓存与 base64 膨胀，元信息缓存含 `raw` 与 `parsed` 两份、约为 head + URI 的 2 倍量级（`max_header_bytes` + 请求行长度）。默认值下 2048 × 16 MiB ≈ 32 GiB，`max_body_bytes` / `max_reply_bytes` 调大时必须同步调小 `max_inflight`。
 
@@ -893,6 +918,55 @@ chttp_free(h);
 | 并发测试 | 8 poll 线程 × 200 请求，校验每个 id 恰好交付一次、无重复响应 |
 | 异常测试 | 配置 JSON 非法（语法 / 根 / `listen_addr` 缺失 / 类型 / 范围 / `route_patterns`）、413 / 431 / 503 / 504 / 500 `bad_reply` 路径、回复 JSON 非法（语法 / 根 / status / headers / base64 / 超限）、客户端中途断开、free 时在途请求 |
 | 契约边界 | reply-before-body 竞态（poll 后立刻 reply / discard）、租约到期唤醒、探长与实取之间超时（get_meta / get_body）、非 UTF-8 头值、路径参数边界（原始路径匹配、`%2F` 不分割、未命中模式、`{*rest}` 通配）、`raw.header_lines` 大小写/顺序/重复项保留 |
+| 隧道测试 | CONNECT 首行合法/非法样本、port 0 路由到本实例 listener、双侧原始字节转发、首行余量不丢、单 stream 错误不影响 session、WS 断开后按退避重连、`free` 后隧道停止 |
 | 竞态检测 | Linux 下 TSAN；FFI 包装层跑 Miri（不覆盖真实 listener） |
 | 性能基准 | req/s 与 p99，body 取 8 KiB / 1 MiB 两档，与直连 axum 对比并存档 |
 | 内存 | Linux 下 ASan + LSan；Windows 下 CRT 调试堆 / Application Verifier |
+
+---
+
+## 15. 出站 yamux 隧道
+
+当 `tunnel_server` 非空时，`chttp_init` 在 HTTP listener 就绪后启动后台隧道任务，不阻塞 `init` 返回。远端不可达只记录在日志中，不影响 HTTP 服务。
+
+### 15.1 分层
+
+```text
+远端 yamux server
+   │ 打开 stream，写入 CONNECT 首行 + 原始载荷
+   ▼
+WebSocket(Binary) ──> ws_transport ──> yamux Connection(Mode::Client)
+                                           │ poll_next_inbound
+                                           ▼
+                                     forward::serve
+                                           │
+                              ┌────────────┴────────────┐
+                         port != 0                   port == 0
+                         TCP host:port               TCP inner.local_addr
+                              └────────────┬────────────┘
+                                           ▼
+                                双向 copy + 半关闭
+```
+
+- `ws_transport`：独立 pump 任务持有 `WebSocketStream`，Binary 帧转为字节供 yamux 读取，yamux 写出转为 Binary 帧；Ping 自动回 Pong，定期发 Ping。出站字节按 `tunnel_ws_frame_max_bytes` 分片，队列有界。
+- `Connection`：以 `Mode::Client` 运行，只接受服务器打开的 stream；必须持续 `poll_next_inbound` 才能驱动底层 IO。
+- `forward`：每条 stream 独立任务，受 `tunnel_max_streams` 信号量限制；超限直接 reset 新 stream，不排队。
+
+### 15.2 握手与目标路由
+
+- 首行必须精确为 `CONNECT tcp://host:port\r\n`，大小写与空格固定；不含 path/query/fragment/userinfo，不接受裸 `\n`、多余 CR 或额外空白。`host` 可以是 DNS 名、IPv4 或 `[IPv6]`；`port` 为十进制 `0..65535`。
+- 首行长度（含 CRLF）不得超过 `tunnel_header_max_bytes`；读取与 TCP 建连共享 `tunnel_handshake_timeout_ms` 时限。
+- `port > 0`：连接 `host:port`。`port == 0`：忽略 `host`，连接 `inner.local_addr`；若绑定地址为 `0.0.0.0` 或 `[::]`，改写为 `127.0.0.1` / `[::1]`，否则使用实际绑定的具体地址。
+- `tunnel_allow_targets` 为空时放行全部；非空时只放行匹配项。`port == 0` 的校验对象是改写后的本地地址与端口。
+
+### 15.3 转发与失败语义
+
+- 首行之后全为原始字节；成功时不回任何文本响应。首行读取时 buffered 的余量必须先写入 TCP，再进入双向 copy。
+- 两个方向并发 `copy`；某方向先 EOF 时对写侧 `close()` 半关闭，等待另一方向结束。某方向出错则结束双工并 drop stream（yamux 侧表现为 reset）。
+- 首行非法、目标不可达、白名单拒绝只影响当前 stream；WS 错误、yamux 协议错误、关闭信号才结束整个 session。
+- session 结束后 abort 所有 stream 任务，按指数退避重连：`base * 2^(failures-1)` 截断到 `tunnel_reconnect_max_ms`，附加 ±20% 抖动；连接成功且存活 ≥ 30 秒时失败计数归零。
+
+### 15.4 与生命周期的关系
+
+- `chttp_free` 仍通过 `shutdown_tx` 广播关闭：隧道收到后停止重连、关闭 yamux session、发送 WebSocket Close 并终止 stream 任务。
+- 隧道流量不使用 `max_inflight`，也不参与 `shutdown_timeout_ms` 的等待；多实例各自持有独立隧道与退避状态。

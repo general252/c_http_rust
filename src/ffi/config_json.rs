@@ -7,9 +7,10 @@
 //!   fields and unknown fields are ignored;
 //! * numeric fields must be JSON integers (no floats, booleans or strings).
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
+use http::Uri;
 use serde_json::{Map, Value};
 
 /// Maximum accepted byte length of the configuration JSON (without NUL).
@@ -26,6 +27,77 @@ const DEFAULT_MAX_BODY_BYTES: u64 = 8 * 1024 * 1024;
 const DEFAULT_MAX_HEADER_BYTES: u64 = 64 * 1024;
 const DEFAULT_SHUTDOWN_TIMEOUT_MS: u64 = 5_000;
 const DEFAULT_MAX_REPLY_BYTES: u64 = 8 * 1024 * 1024;
+const DEFAULT_TUNNEL_HANDSHAKE_TIMEOUT_MS: u64 = 5_000;
+const DEFAULT_TUNNEL_HEADER_MAX_BYTES: u64 = 1024;
+const DEFAULT_TUNNEL_MAX_STREAMS: u64 = 256;
+const DEFAULT_TUNNEL_RECONNECT_INITIAL_MS: u64 = 500;
+const DEFAULT_TUNNEL_RECONNECT_MAX_MS: u64 = 30_000;
+const DEFAULT_TUNNEL_PING_INTERVAL_MS: u64 = 30_000;
+const DEFAULT_TUNNEL_WS_FRAME_MAX_BYTES: u64 = 16 * 1024;
+const MAX_TUNNEL_SERVER_BYTES: usize = 4096;
+const MAX_TUNNEL_ALLOW_ENTRIES: usize = 1024;
+const MAX_TUNNEL_ALLOW_ENTRY_BYTES: usize = 1024;
+
+/// A target filter for the outbound CONNECT tunnel. An empty rule list means
+/// every target is allowed; once any rule is present, only matches are allowed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AllowRule {
+    HostPort(String, u16),
+    HostAnyPort(String),
+    Cidr { network: IpAddr, prefix: u8 },
+}
+
+impl AllowRule {
+    /// Whether this rule accepts `host:port`.
+    pub fn matches(&self, host: &str, port: u16) -> bool {
+        match self {
+            AllowRule::HostPort(rule_host, rule_port) => {
+                *rule_port == port && host_matches(rule_host, host)
+            }
+            AllowRule::HostAnyPort(rule_host) => host_matches(rule_host, host),
+            AllowRule::Cidr { network, prefix } => host
+                .parse::<IpAddr>()
+                .map(|ip| ip_in_cidr(ip, *network, *prefix))
+                .unwrap_or(false),
+        }
+    }
+}
+
+fn host_matches(rule: &str, host: &str) -> bool {
+    rule.eq_ignore_ascii_case(host)
+        || match (rule.parse::<IpAddr>(), host.parse::<IpAddr>()) {
+            (Ok(rule_ip), Ok(host_ip)) => rule_ip == host_ip,
+            _ => false,
+        }
+}
+
+fn ip_in_cidr(ip: IpAddr, network: IpAddr, prefix: u8) -> bool {
+    match (ip, network) {
+        (IpAddr::V4(ip), IpAddr::V4(net)) => {
+            if prefix > 32 {
+                return false;
+            }
+            let mask = if prefix == 0 {
+                0
+            } else {
+                u32::MAX << (32 - prefix)
+            };
+            u32::from(ip) & mask == u32::from(net) & mask
+        }
+        (IpAddr::V6(ip), IpAddr::V6(net)) => {
+            if prefix > 128 {
+                return false;
+            }
+            let mask = if prefix == 0 {
+                0
+            } else {
+                u128::MAX << (128 - prefix)
+            };
+            u128::from(ip) & mask == u128::from(net) & mask
+        }
+        _ => false,
+    }
+}
 
 /// Fully validated configuration, copied out of the caller's JSON string.
 #[derive(Clone, Debug)]
@@ -42,6 +114,16 @@ pub struct Config {
     pub shutdown_timeout_ms: u64,
     pub max_reply_bytes: usize,
     pub route_patterns: Vec<String>,
+    /// Empty or absent disables the outbound tunnel entirely.
+    pub tunnel_server: String,
+    pub tunnel_handshake_timeout_ms: u64,
+    pub tunnel_header_max_bytes: usize,
+    pub tunnel_max_streams: usize,
+    pub tunnel_reconnect_initial_ms: u64,
+    pub tunnel_reconnect_max_ms: u64,
+    pub tunnel_ping_interval_ms: u64,
+    pub tunnel_ws_frame_max_bytes: usize,
+    pub tunnel_allow_targets: Vec<AllowRule>,
 }
 
 impl Config {
@@ -65,6 +147,22 @@ impl Config {
             .saturating_div(3)
             .saturating_add(self.max_header_bytes)
             .saturating_add(64 * 1024)
+    }
+
+    pub fn tunnel_handshake_timeout(&self) -> Duration {
+        Duration::from_millis(self.tunnel_handshake_timeout_ms)
+    }
+
+    pub fn tunnel_reconnect_initial(&self) -> Duration {
+        Duration::from_millis(self.tunnel_reconnect_initial_ms)
+    }
+
+    pub fn tunnel_reconnect_max(&self) -> Duration {
+        Duration::from_millis(self.tunnel_reconnect_max_ms)
+    }
+
+    pub fn tunnel_ping_interval(&self) -> Duration {
+        Duration::from_millis(self.tunnel_ping_interval_ms)
     }
 }
 
@@ -189,6 +287,86 @@ pub fn parse(bytes: &[u8]) -> Result<Config, String> {
     let max_reply_bytes = usize::try_from(max_reply_bytes)
         .map_err(|_| "max_reply_bytes does not fit into size_t".to_string())?;
 
+    let tunnel_server = match obj.get("tunnel_server") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) if s.is_empty() => String::new(),
+        Some(Value::String(s)) => {
+            validate_tunnel_server(s)?;
+            s.clone()
+        }
+        Some(_) => return Err("tunnel_server must be a string".to_string()),
+    };
+
+    let tunnel_handshake_timeout_ms = match opt_int(obj, "tunnel_handshake_timeout_ms")? {
+        None | Some(0) => DEFAULT_TUNNEL_HANDSHAKE_TIMEOUT_MS,
+        Some(n) => {
+            check_range("tunnel_handshake_timeout_ms", n, 1, 3_600_000)?;
+            n
+        }
+    };
+
+    let tunnel_header_max_bytes = match opt_int(obj, "tunnel_header_max_bytes")? {
+        None | Some(0) => DEFAULT_TUNNEL_HEADER_MAX_BYTES,
+        Some(n) => {
+            check_range("tunnel_header_max_bytes", n, 1, 65_536)?;
+            n
+        }
+    };
+    let tunnel_header_max_bytes = usize::try_from(tunnel_header_max_bytes)
+        .map_err(|_| "tunnel_header_max_bytes does not fit into size_t".to_string())?;
+
+    let tunnel_max_streams = match opt_int(obj, "tunnel_max_streams")? {
+        None | Some(0) => DEFAULT_TUNNEL_MAX_STREAMS,
+        Some(n) => {
+            check_range("tunnel_max_streams", n, 1, 65_535)?;
+            n
+        }
+    };
+    let tunnel_max_streams = usize::try_from(tunnel_max_streams)
+        .map_err(|_| "tunnel_max_streams does not fit into size_t".to_string())?;
+
+    let tunnel_reconnect_initial_ms = match opt_int(obj, "tunnel_reconnect_initial_ms")? {
+        None | Some(0) => DEFAULT_TUNNEL_RECONNECT_INITIAL_MS,
+        Some(n) => {
+            check_range("tunnel_reconnect_initial_ms", n, 1, 60_000)?;
+            n
+        }
+    };
+
+    let tunnel_reconnect_max_ms = match opt_int(obj, "tunnel_reconnect_max_ms")? {
+        None | Some(0) => DEFAULT_TUNNEL_RECONNECT_MAX_MS,
+        Some(n) => {
+            check_range("tunnel_reconnect_max_ms", n, 1, 3_600_000)?;
+            n
+        }
+    };
+    if tunnel_reconnect_max_ms < tunnel_reconnect_initial_ms {
+        return Err(
+            "tunnel_reconnect_max_ms must be greater than or equal to tunnel_reconnect_initial_ms"
+                .to_string(),
+        );
+    }
+
+    let tunnel_ping_interval_ms = match opt_int(obj, "tunnel_ping_interval_ms")? {
+        None | Some(0) => DEFAULT_TUNNEL_PING_INTERVAL_MS,
+        Some(n) => {
+            check_range("tunnel_ping_interval_ms", n, 1, 3_600_000)?;
+            n
+        }
+    };
+
+    let tunnel_ws_frame_max_bytes = match opt_int(obj, "tunnel_ws_frame_max_bytes")? {
+        None | Some(0) => DEFAULT_TUNNEL_WS_FRAME_MAX_BYTES,
+        Some(n) => {
+            check_range("tunnel_ws_frame_max_bytes", n, 1024, 1_048_576)?;
+            n
+        }
+    };
+    let tunnel_ws_frame_max_bytes = usize::try_from(tunnel_ws_frame_max_bytes)
+        .map_err(|_| "tunnel_ws_frame_max_bytes does not fit into size_t".to_string())?;
+
+    let tunnel_allow_targets = parse_allow_targets(obj.get("tunnel_allow_targets"))?;
+
     let route_patterns = parse_patterns(obj.get("route_patterns"))?;
 
     Ok(Config {
@@ -204,6 +382,15 @@ pub fn parse(bytes: &[u8]) -> Result<Config, String> {
         shutdown_timeout_ms,
         max_reply_bytes,
         route_patterns,
+        tunnel_server,
+        tunnel_handshake_timeout_ms,
+        tunnel_header_max_bytes,
+        tunnel_max_streams,
+        tunnel_reconnect_initial_ms,
+        tunnel_reconnect_max_ms,
+        tunnel_ping_interval_ms,
+        tunnel_ws_frame_max_bytes,
+        tunnel_allow_targets,
     })
 }
 
@@ -226,6 +413,181 @@ fn check_range(name: &str, value: u64, min: u64, max: u64) -> Result<(), String>
     } else {
         Ok(())
     }
+}
+
+fn validate_tunnel_server(value: &str) -> Result<(), String> {
+    if value.len() > MAX_TUNNEL_SERVER_BYTES {
+        return Err(format!(
+            "tunnel_server is {} bytes, limit is {MAX_TUNNEL_SERVER_BYTES}",
+            value.len()
+        ));
+    }
+    let uri: Uri = value
+        .parse()
+        .map_err(|_| format!("tunnel_server '{value}' is not a valid URI"))?;
+    if uri.scheme().map(|scheme| scheme.as_str()) != Some("ws") {
+        return Err("tunnel_server must use the ws scheme".to_string());
+    }
+    let authority = uri
+        .authority()
+        .ok_or_else(|| "tunnel_server must include an authority".to_string())?;
+    if uri.host().is_none() {
+        return Err("tunnel_server must include a host".to_string());
+    }
+    if authority.as_str().contains('@') {
+        return Err("tunnel_server must not contain userinfo".to_string());
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum PortRule {
+    Any,
+    Fixed(u16),
+}
+
+fn parse_port_rule(value: &str) -> Result<PortRule, String> {
+    if value == "*" {
+        return Ok(PortRule::Any);
+    }
+    if value.is_empty() || !value.chars().all(|c| c.is_ascii_digit()) {
+        return Err(format!("invalid allow-target port '{value}'"));
+    }
+    let port: u16 = value
+        .parse()
+        .map_err(|_| format!("allow-target port '{value}' is out of range"))?;
+    Ok(PortRule::Fixed(port))
+}
+
+fn parse_host_port(value: &str) -> Result<AllowRule, String> {
+    if let Some(rest) = value.strip_prefix('[') {
+        let close = rest
+            .find(']')
+            .ok_or_else(|| format!("allow-target '{value}' has an unclosed '['"))?;
+        let host = &rest[..close];
+        host.parse::<IpAddr>()
+            .map_err(|_| format!("allow-target '{value}' has an invalid IPv6 host"))?;
+        let tail = &rest[close + 1..];
+        let port = if tail.is_empty() {
+            None
+        } else {
+            let port = tail
+                .strip_prefix(':')
+                .ok_or_else(|| format!("allow-target '{value}' has invalid text after ']'"))?;
+            Some(parse_port_rule(port)?)
+        };
+        return Ok(match port {
+            Some(PortRule::Fixed(port)) => AllowRule::HostPort(host.to_string(), port),
+            Some(PortRule::Any) | None => AllowRule::HostAnyPort(host.to_string()),
+        });
+    }
+
+    if let Some((host, port)) = value.rsplit_once(':') {
+        if host.is_empty() {
+            return Err(format!("allow-target '{value}' has an empty host"));
+        }
+        if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit() || c == '*') {
+            return Ok(match parse_port_rule(port)? {
+                PortRule::Fixed(port) => AllowRule::HostPort(host.to_string(), port),
+                PortRule::Any => AllowRule::HostAnyPort(host.to_string()),
+            });
+        }
+    }
+
+    Ok(AllowRule::HostAnyPort(value.to_string()))
+}
+
+fn mask_ip(ip: IpAddr, prefix: u8) -> IpAddr {
+    match ip {
+        IpAddr::V4(ip) => {
+            let mask = if prefix == 0 {
+                0
+            } else {
+                u32::MAX << (32 - prefix)
+            };
+            IpAddr::V4(Ipv4Addr::from(u32::from(ip) & mask))
+        }
+        IpAddr::V6(ip) => {
+            let mask = if prefix == 0 {
+                0
+            } else {
+                u128::MAX << (128 - prefix)
+            };
+            IpAddr::V6(Ipv6Addr::from(u128::from(ip) & mask))
+        }
+    }
+}
+
+fn push_allow_rule(rules: &mut Vec<AllowRule>, raw: &str) -> Result<(), String> {
+    let value = raw.trim();
+    if value.is_empty() {
+        return Ok(());
+    }
+    if value.len() > MAX_TUNNEL_ALLOW_ENTRY_BYTES {
+        return Err(format!(
+            "tunnel_allow_targets entry is {} bytes, limit is {MAX_TUNNEL_ALLOW_ENTRY_BYTES}",
+            value.len()
+        ));
+    }
+
+    let rule = if let Some((address, prefix)) = value.split_once('/') {
+        let ip: IpAddr = address
+            .parse()
+            .map_err(|_| format!("allow-target '{value}' has an invalid CIDR address"))?;
+        let prefix: u8 = prefix
+            .parse()
+            .map_err(|_| format!("allow-target '{value}' has an invalid CIDR prefix"))?;
+        match ip {
+            IpAddr::V4(_) if prefix > 32 => {
+                return Err(format!("allow-target '{value}' has an IPv4 prefix > 32"));
+            }
+            IpAddr::V6(_) if prefix > 128 => {
+                return Err(format!("allow-target '{value}' has an IPv6 prefix > 128"));
+            }
+            _ => {}
+        }
+        AllowRule::Cidr {
+            network: mask_ip(ip, prefix),
+            prefix,
+        }
+    } else {
+        parse_host_port(value)?
+    };
+
+    if !rules.contains(&rule) {
+        rules.push(rule);
+    }
+    Ok(())
+}
+
+fn parse_allow_targets(value: Option<&Value>) -> Result<Vec<AllowRule>, String> {
+    let mut rules: Vec<AllowRule> = Vec::new();
+    match value {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(items)) => {
+            for item in items {
+                let entry = item
+                    .as_str()
+                    .ok_or_else(|| "tunnel_allow_targets entries must be strings".to_string())?;
+                push_allow_rule(&mut rules, entry)?;
+            }
+        }
+        Some(Value::String(text)) => {
+            for line in text.split('\n') {
+                push_allow_rule(&mut rules, line)?;
+            }
+        }
+        Some(_) => {
+            return Err("tunnel_allow_targets must be an array of strings or a string".to_string());
+        }
+    }
+    if rules.len() > MAX_TUNNEL_ALLOW_ENTRIES {
+        return Err(format!(
+            "tunnel_allow_targets has {} entries, limit is {MAX_TUNNEL_ALLOW_ENTRIES}",
+            rules.len()
+        ));
+    }
+    Ok(rules)
 }
 
 /// `route_patterns` accepts a JSON array of strings or a single newline
@@ -352,6 +714,15 @@ mod tests {
         assert_eq!(cfg.max_header_bytes, 64 * 1024);
         assert_eq!(cfg.max_reply_bytes, 8 * 1024 * 1024);
         assert!(cfg.route_patterns.is_empty());
+        assert_eq!(cfg.tunnel_server, "");
+        assert_eq!(cfg.tunnel_handshake_timeout_ms, 5_000);
+        assert_eq!(cfg.tunnel_header_max_bytes, 1024);
+        assert_eq!(cfg.tunnel_max_streams, 256);
+        assert_eq!(cfg.tunnel_reconnect_initial_ms, 500);
+        assert_eq!(cfg.tunnel_reconnect_max_ms, 30_000);
+        assert_eq!(cfg.tunnel_ping_interval_ms, 30_000);
+        assert_eq!(cfg.tunnel_ws_frame_max_bytes, 16 * 1024);
+        assert!(cfg.tunnel_allow_targets.is_empty());
     }
 
     #[test]
@@ -402,5 +773,49 @@ mod tests {
         let cfg = parse_str(r#"{"listen_addr":"127.0.0.1:0","route_patterns":"/a/{id}\n\n /b "}"#)
             .unwrap();
         assert_eq!(cfg.route_patterns, vec!["/a/{id}", "/b"]);
+    }
+
+    #[test]
+    fn tunnel_config_is_applied() {
+        let cfg = parse_str(
+            r#"{"listen_addr":"127.0.0.1:0","tunnel_server":"ws://127.0.0.1:9000/yamux",
+                "tunnel_handshake_timeout_ms":1234,"tunnel_header_max_bytes":2048,
+                "tunnel_max_streams":7,"tunnel_reconnect_initial_ms":100,
+                "tunnel_reconnect_max_ms":2000,"tunnel_ping_interval_ms":3000,
+                "tunnel_ws_frame_max_bytes":4096,
+                "tunnel_allow_targets":["example.com:80","localhost","10.0.0.0/8","[::1]:443"]}"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.tunnel_server, "ws://127.0.0.1:9000/yamux");
+        assert_eq!(cfg.tunnel_handshake_timeout_ms, 1234);
+        assert_eq!(cfg.tunnel_header_max_bytes, 2048);
+        assert_eq!(cfg.tunnel_max_streams, 7);
+        assert_eq!(cfg.tunnel_reconnect_initial_ms, 100);
+        assert_eq!(cfg.tunnel_reconnect_max_ms, 2000);
+        assert_eq!(cfg.tunnel_ping_interval_ms, 3000);
+        assert_eq!(cfg.tunnel_ws_frame_max_bytes, 4096);
+        assert_eq!(cfg.tunnel_allow_targets.len(), 4);
+        assert!(cfg.tunnel_allow_targets[0].matches("EXAMPLE.com", 80));
+        assert!(!cfg.tunnel_allow_targets[0].matches("example.com", 81));
+        assert!(cfg.tunnel_allow_targets[1].matches("localhost", 9999));
+        assert!(cfg.tunnel_allow_targets[2].matches("10.1.2.3", 80));
+        assert!(!cfg.tunnel_allow_targets[2].matches("11.1.2.3", 80));
+        assert!(cfg.tunnel_allow_targets[3].matches("::1", 443));
+    }
+
+    #[test]
+    fn invalid_tunnel_configs_are_rejected() {
+        for bad in [
+            r#"{"listen_addr":"127.0.0.1:0","tunnel_server":"wss://127.0.0.1:9000"}"#,
+            r#"{"listen_addr":"127.0.0.1:0","tunnel_server":"http://127.0.0.1:9000"}"#,
+            r#"{"listen_addr":"127.0.0.1:0","tunnel_server":"ws:///yamux"}"#,
+            r#"{"listen_addr":"127.0.0.1:0","tunnel_server":"ws://u:p@127.0.0.1:9000"}"#,
+            r#"{"listen_addr":"127.0.0.1:0","tunnel_server":true}"#,
+            r#"{"listen_addr":"127.0.0.1:0","tunnel_reconnect_initial_ms":2000,"tunnel_reconnect_max_ms":1000}"#,
+            r#"{"listen_addr":"127.0.0.1:0","tunnel_allow_targets":["10.0.0.0/33"]}"#,
+            r#"{"listen_addr":"127.0.0.1:0","tunnel_allow_targets":["host:65536"]}"#,
+        ] {
+            assert!(parse_str(bad).is_err(), "should reject: {bad}");
+        }
     }
 }

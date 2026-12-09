@@ -127,6 +127,7 @@ pub unsafe fn init(config_json_ptr: *const c_char, out_handle: *mut *mut chttp_h
         .with_state(inner.clone());
     handle.spawn(server::accept_loop(inner.clone(), listener, router));
     handle.spawn(crate::lease::janitor(inner.clone()));
+    crate::tunnel::start(inner.clone(), handle.clone());
 
     tracing::info!(
         addr = %inner.local_addr,

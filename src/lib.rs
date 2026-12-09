@@ -23,6 +23,7 @@ mod pending;
 mod queue;
 mod reply_json;
 mod server;
+mod tunnel;
 
 use std::os::raw::c_char;
 use std::panic::{AssertUnwindSafe, catch_unwind};

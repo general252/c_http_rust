@@ -282,7 +282,10 @@ fn metadata_and_body_roundtrip() {
     let (rc, meta_text, reason) = instance.meta(&id);
     assert_eq!(rc, OK, "meta failed reason={reason}");
     // The JSON returned to C is pretty-printed (indented), not compact.
-    assert!(meta_text.contains("\n  \""), "meta is not formatted: {meta_text}");
+    assert!(
+        meta_text.contains("\n  \""),
+        "meta is not formatted: {meta_text}"
+    );
     let meta = json(&meta_text);
     assert_eq!(meta["request_id"], "trace-42");
     assert_eq!(meta["parsed"]["method"], "POST");

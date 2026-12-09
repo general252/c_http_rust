@@ -37,6 +37,14 @@ make -C examples run REQUESTS=1       # 启动 echo 示例，处理 1 个请求�
 curl -v -X POST -d 'hello' http://127.0.0.1:8080/echo/42
 ```
 
+示例中的隧道地址直接写在 `examples/echo.c` 的 config 字面量里：
+
+```c
+"\"tunnel_server\":\"ws://127.0.0.1:9000/yamux\","
+```
+
+改成实际地址后重新 `make -C examples` 即可；删除该字段即关闭隧道。
+
 MSVC 环境可从 Developer Command Prompt 直接编译示例：
 
 ```bat
@@ -90,7 +98,7 @@ chttp_free(h);
 {"listen_addr": "127.0.0.1:8080"}
 ```
 
-全部字段、类型、取值范围与默认值见 `docs/DESIGN.md` §8.3；常用可调项包括 `queue_capacity`（默认 1024）、`max_inflight`（默认 `queue_capacity * 2`）、`request_timeout_ms`（默认 30000）、`lease_timeout_ms`（默认 5000）、`max_body_bytes` / `max_reply_bytes`（默认 8 MiB）与 `route_patterns`。
+全部字段、类型、取值范围与默认值见 `docs/DESIGN.md` §8.3；常用可调项包括 `queue_capacity`（默认 1024）、`max_inflight`（默认 `queue_capacity * 2`）、`request_timeout_ms`（默认 30000）、`lease_timeout_ms`（默认 5000）、`max_body_bytes` / `max_reply_bytes`（默认 8 MiB）与 `route_patterns`。设置非空的 `tunnel_server` 可开启出站 yamux 隧道。
 
 回复 JSON（`chttp_send_reply` 输入）全部字段可选，未知字段忽略：
 
@@ -103,6 +111,12 @@ chttp_free(h);
 ```
 
 二进制 body 使用 `{"encoding":"base64","data":"..."}` 表示；二进制与文本 body 的完整规则见 `docs/DESIGN.md` §8.2。`get_meta` 输出的元信息 JSON 结构见 `docs/DESIGN.md` §8.1。
+
+## 出站 yamux 隧道
+
+配置 `tunnel_server`（例如 `ws://127.0.0.1:9000/yamux`）后，实例在 HTTP 监听就绪后会在后台建立一条 WebSocket 连接，并以 yamux 客户端身份接收服务器打开的 stream。每条 stream 的第一行必须是 `CONNECT tcp://host:port\r\n`；校验通过后库主动连接目标并双向透传原始字节。`port` 为 `0` 时忽略 `host`，固定连接本实例自身的 HTTP 监听地址。
+
+隧道完全由配置驱动，不增加 C ABI；远端不可达不会让 `chttp_init` 失败，后台按指数退避重连。当前版本只支持 `ws://`，不支持 `wss://`。可用 `tunnel_allow_targets` 限制允许连接的主机/端口/CIDR，留空表示放行全部。更多字段见 `docs/DESIGN.md` §8.3。
 
 ## 测试
 
@@ -120,7 +134,7 @@ cl /nologo /W3 /I. tests\c\smoke.c target\release\chttp.dll.lib /Fe:smoke.exe
 
 ## 限制与注意事项
 
-- 仅支持明文 HTTP/1.1；不支持 TLS、HTTP/2、WebSocket / SSE，请求体全量缓冲后再交付。
+- HTTP 入站仅支持明文 HTTP/1.1；不支持 TLS、HTTP/2、WebSocket / SSE，请求体全量缓冲后再交付。出站隧道另见上一节。
 - 路由仅做模式匹配与路径参数提取，分发、鉴权、限流等策略由 C 侧实现；未命中模式不影响请求交付。
 - 库返回的指针/字符串不得由 C 释放；调用方只需释放自己分配的缓冲区。
 - `Cargo.toml` 必须保留 `panic = "unwind"`，改用 `abort` 会绕过 FFI 边界的 panic 捕获。
