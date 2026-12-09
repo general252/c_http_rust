@@ -16,8 +16,11 @@
 | --- | --- |
 | `src/` | Rust 库实现：`ffi/` 为 C ABI 层，`server/` 为 axum 服务与请求处理，其余为队列、租约、等待项与 JSON 编解码 |
 | `chttp.h` | C ABI 头文件（返回码、错误原因常量与全部导出函数声明） |
-| `examples/echo.c` | 最小消费者示例：完整演示轮询、读元信息/body、回复与退出 |
-| `examples/Makefile` | 示例构建脚本（Linux/macOS/MinGW，附 MSVC 命令） |
+| `Makefile` | 顶层构建入口：`build` / `test` / `smoke` / `example` / `run` / `check` |
+| `examples/echo.c` | 最小 C 消费者示例：完整演示轮询、读元信息/body、回复与退出 |
+| `examples/main.go` | Go 隧道服务器示例：接受 WebSocket + yamux 连接，并开 stream 访问目标 |
+| `examples/Makefile` | C 示例构建脚本（Linux/macOS/MinGW，附 MSVC 命令） |
+| `examples/README.md` | 两个示例的构建、运行与配合方式 |
 | `tests/ffi_flow.rs`、`tests/c/smoke.c` | Rust 集成测试与 C 契约测试 |
 | `docs/DESIGN.md` | 接口与实现规范（ABI、状态机、超时、JSON schema、构建交付） |
 | `docs/CODE_GUIDE.md` | 代码结构与核心逻辑解读 |
@@ -117,6 +120,8 @@ chttp_free(h);
 配置 `tunnel_server`（例如 `ws://127.0.0.1:9000/yamux`）后，实例在 HTTP 监听就绪后会在后台建立一条 WebSocket 连接，并以 yamux 客户端身份接收服务器打开的 stream。每条 stream 的第一行必须是 `CONNECT tcp://host:port\r\n`；校验通过后库主动连接目标并双向透传原始字节。`port` 为 `0` 时忽略 `host`，固定连接本实例自身的 HTTP 监听地址。
 
 隧道完全由配置驱动，不增加 C ABI；远端不可达不会让 `chttp_init` 失败，后台按指数退避重连。当前版本只支持 `ws://`，不支持 `wss://`。可用 `tunnel_allow_targets` 限制允许连接的主机/端口/CIDR，留空表示放行全部。更多字段见 `docs/DESIGN.md` §8.3。
+
+配套的服务端示例见 `examples/main.go`：在 `:9000/yamux` 接受 WebSocket，以 yamux 服务器身份开 stream，向 stream 写入 `CONNECT tcp://host:port\r\n` 后双向透传。构建与运行方式见 `examples/README.md`。
 
 ## 测试
 
