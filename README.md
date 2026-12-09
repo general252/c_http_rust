@@ -93,15 +93,131 @@ chttp_free(h);
 
 错误码（`CHTTP_OK`、`CHTTP_ERR_TIMEOUT`、`CHTTP_ERR_NOT_FOUND`、`CHTTP_ERR_BUFFER_TOO_SMALL` 等）及 `CHTTP_NF_*` 细化原因见 `chttp.h`。`NOT_FOUND` 可通过 `out_notfound_reason` 区分未轮询、租约过期、请求超时、客户端断开等情形。
 
+## 数据流
+
+### 入站 HTTP 请求
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Cli as HTTP 客户端
+    participant H as Rust handler
+    participant P as 等待表 pending
+    participant Q as 请求队列
+    participant App as C 调用方
+
+    rect rgb(235, 245, 255)
+    Note over Cli,Q: ① 入站：先注册等待项，再入队
+    Cli->>H: HTTP/1.1 请求（head + body 全量缓冲）
+    H->>H: 规范化 id，解析 query / path / header，匹配路由
+    H->>P: 注册等待项（oneshot 响应通道）
+    H->>Q: 入队（有界 MPMC）
+    end
+
+    rect rgb(235, 255, 240)
+    Note over Q,App: ② 取请求：poll 成功才建租约
+    App->>Q: poll_request(timeout)（阻塞出队）
+    Q-->>App: id + body_len（租约 TTL = lease_timeout_ms）
+    App->>App: get_meta(id)：幂等读元信息 JSON
+    App->>App: get_body(id)：直写原始字节并消费租约
+    end
+
+    rect rgb(255, 245, 230)
+    Note over App,Cli: ③ 回复：send_reply 唤醒 handler
+    App->>P: send_reply(id, reply_json)
+    P-->>H: oneshot 交付结果
+    H-->>Cli: HTTP 响应（status / headers / body）
+    end
+
+    Note over H,Q: 队列满 / 超 max_inflight → 503 queue_full
+    Note over App,P: discard → 503；租约到期 → 503；请求总超时 → 504
+```
+
+图中三段状态各司其职：**队列项**是尚未被取走的请求；**租约项**从 `poll` 成功到 `get_body` / `discard`，带 TTL；**等待项**从入队覆盖到响应写出，是回复的通道。等待项必须先于入队注册，否则 C 侧在 `poll` 后立刻回复会误判 `NOT_FOUND`。允许跳过 `get_meta` / `get_body` 直接 `send_reply`（例如仅凭 id 拒绝）或直接 `discard`；同一个 id 的 `get_body`、`send_reply` 最多各成功一次。
+
+两条独立时钟：请求总超时 `request_timeout_ms` 从 handler 收到请求算起，到期回 504；租约超时 `lease_timeout_ms` 从 `poll` 成功算起，到期回 503 `request_abandoned`，该 id 的后续读取返回 `NOT_FOUND`（`LEASE_EXPIRED`）。`poll_request` 的 `timeout_ms` 只是等队列的时长，与这两条无关。客户端断开时等待项与租约立即失效，C 侧后续回复返回 `NOT_FOUND`（`CLIENT_GONE`）。
+
+### 出站 yamux 隧道
+
+```mermaid
+flowchart LR
+    T["远端 yamux server<br/>examples/main.go"] -->|"WebSocket 连接 + Binary 帧"| W["ws_transport"]
+    W ---|"Binary 帧 ↔ 字节"| Y["yamux Connection<br/>Mode::Client"]
+    Y -->|"每条 stream：读取 CONNECT 首行"| F["forward::serve"]
+    F --> D{"port == 0?"}
+    D -->|否| A["TCP host:port"]
+    D -->|是| B["TCP 本实例 HTTP 监听地址"]
+    A --> X["双向透传原始字节<br/>一端 EOF 时半关闭写侧"]
+    B --> X
+
+    classDef remote fill:#e8f0ff,stroke:#3b6cb0,color:#1a365d;
+    classDef core fill:#e8fff0,stroke:#2f855a,color:#1c4532;
+    classDef target fill:#fff3e0,stroke:#c05621,color:#7b341e;
+    class T remote;
+    class W,Y,F core;
+    class A,B,X target;
+```
+
+隧道由 `tunnel_server` 配置驱动，在 HTTP listener 就绪后于后台建立，不经过 C ABI，也不占用入站队列的 `max_inflight`。`CONNECT tcp://host:port\r\n` 首行之后全部是原始字节，不回文本响应；`port == 0` 时忽略 `host`，连接本实例自身的 HTTP 监听地址。单条 stream 的首行非法、目标不可达或白名单拒绝只影响该 stream；WS / yamux 错误才结束整个 session，随后按指数退避重连。
+
 ## 数据格式
 
-配置 JSON（`chttp_init` 输入）最小形式：
+### 配置 JSON（`chttp_init` 输入）
+
+`config_json` 是 NUL 结尾的 UTF-8 字符串，根节点必须是 JSON 对象。除 `listen_addr` 外全部可选；数值字段必须是 JSON 整数（不接受浮点、字符串、bool、null），带默认值的字段填 `0` 表示取默认值；未知字段忽略。库只在 `init` 期间借用并复制全部配置值，返回后 C 可立即释放该字符串。
+
+| 字段 | 类型 | 必填 | 默认 | 范围与说明 |
+| --- | --- | --- | --- | --- |
+| `listen_addr` | string | 是 | 无 | `"127.0.0.1:8080"` / `"0.0.0.0:8080"` / `"[::]:8080"`；端口 `0` 由系统分配 |
+| `log_filter` | string / null | 否 | `null` | `null` 为库默认过滤级别；进程级只取首个成功实例的值 |
+| `worker_threads` | integer | 否 | `0`（CPU 核数） | `0` = 自动；显式值 `1..1024` |
+| `queue_capacity` | integer | 否 | `1024` | `1..1,000,000` |
+| `max_inflight` | integer | 否 | `queue_capacity * 2` | `1..10,000,000` |
+| `request_timeout_ms` | integer | 否 | `30000` | `0` = 默认；显式值 `1..86,400,000`（24 小时） |
+| `lease_timeout_ms` | integer | 否 | `5000` | `0` = 默认；实际生效值被请求总超时截断 |
+| `max_body_bytes` | integer | 否 | `8388608`（8 MiB） | `0` = 默认；超限回 413 |
+| `max_header_bytes` | integer | 否 | `65536`（64 KiB） | `0` = 默认；超限回 431，同时作为回复头上限 |
+| `shutdown_timeout_ms` | integer | 否 | `5000` | `0` = 默认；`free` 等待在途请求的上限 |
+| `max_reply_bytes` | integer | 否 | `8388608`（8 MiB） | `0` = 默认；回复 body 解码后上限 |
+| `route_patterns` | `array<string>` / string | 否 | `[]` | 推荐数组；string 按 `\n` 拆分；语法与上限见 `docs/DESIGN.md` §4.1 |
+| `tunnel_server` | string | 否 | `""`（关闭） | 非空开启出站隧道；必须是 `ws://` 且含 host/authority，长度 ≤ 4096；`wss://` 拒绝 |
+| `tunnel_handshake_timeout_ms` | integer | 否 | `5000` | `0` = 默认；`1..3,600,000`，覆盖 CONNECT 首行读取与目标 TCP 建连 |
+| `tunnel_header_max_bytes` | integer | 否 | `1024` | `0` = 默认；`1..65536`，CONNECT 首行（含 CRLF）上限 |
+| `tunnel_max_streams` | integer | 否 | `256` | `0` = 默认；`1..65535`，超限的新 stream 直接 reset |
+| `tunnel_reconnect_initial_ms` | integer | 否 | `500` | `0` = 默认；`1..60000`，退避基数 |
+| `tunnel_reconnect_max_ms` | integer | 否 | `30000` | `0` = 默认；`1..3,600,000`，需 ≥ `tunnel_reconnect_initial_ms` |
+| `tunnel_ping_interval_ms` | integer | 否 | `30000` | `0` = 默认；`1..3,600,000`，连续 2 个周期无入站帧判定失联 |
+| `tunnel_ws_frame_max_bytes` | integer | 否 | `16384` | `0` = 默认；`1024..1,048,576`，出站 Binary 分片上限 |
+| `tunnel_allow_targets` | `array<string>` / string | 否 | `[]`（放行全部） | 非空仅放行匹配项；支持 `host`、`host:port`、`host:*`、`[ipv6]:port`、IPv4/IPv6 CIDR |
+
+完整配置示例（各字段的取值仅为演示）：
+
+```json
+{
+  "listen_addr": "127.0.0.1:8080",
+  "log_filter": "info",
+  "worker_threads": 4,
+  "queue_capacity": 256,
+  "max_inflight": 512,
+  "request_timeout_ms": 30000,
+  "lease_timeout_ms": 5000,
+  "max_body_bytes": 1048576,
+  "max_header_bytes": 65536,
+  "shutdown_timeout_ms": 5000,
+  "max_reply_bytes": 1048576,
+  "route_patterns": ["/echo/{id}", "/users/{id}/orders/{order_id}"],
+  "tunnel_server": "ws://127.0.0.1:9000/yamux",
+  "tunnel_max_streams": 256
+}
+```
+
+最小配置（其余字段取默认值）：
 
 ```json
 {"listen_addr": "127.0.0.1:8080"}
 ```
 
-全部字段、类型、取值范围与默认值见 `docs/DESIGN.md` §8.3；常用可调项包括 `queue_capacity`（默认 1024）、`max_inflight`（默认 `queue_capacity * 2`）、`request_timeout_ms`（默认 30000）、`lease_timeout_ms`（默认 5000）、`max_body_bytes` / `max_reply_bytes`（默认 8 MiB）与 `route_patterns`。设置非空的 `tunnel_server` 可开启出站 yamux 隧道。
+更多细节（路由语法、白名单匹配规则、超时截断等）见 `docs/DESIGN.md` §8.3。
 
 回复 JSON（`chttp_send_reply` 输入）全部字段可选，未知字段忽略：
 
